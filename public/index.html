@@ -1,0 +1,54 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>PRD Studio — buat PRD dengan LLM milikmu</title>
+  <meta name="description" content="PRD Studio lokal: alur pembuatan PRD (ide, pertanyaan, tech stack, PRD, fitur, roadmap, task) dengan LLM milikmu sendiri." />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='15' fill='%23ff5c20'/%3E%3Cpath d='M22 15h14l8 8v24a3 3 0 0 1-3 3H22a3 3 0 0 1-3-3V18a3 3 0 0 1 3-3z' fill='%23fff'/%3E%3Cpath d='M36 15v8h8' fill='%23ffd0bb'/%3E%3Cpath d='M25 32h14M25 38h14M25 44h9' stroke='%23ff5c20' stroke-width='3' stroke-linecap='round'/%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <a class="brand" href="#/" aria-label="PRD Studio — ke dasbor">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="19" height="19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+            <path d="M14 2v6h6"></path>
+            <path d="M16 13H8"></path>
+            <path d="M16 17H8"></path>
+            <path d="M10 9H8"></path>
+          </svg>
+        </span>
+        <span class="brand-text">
+          <strong>PRD Studio</strong>
+          <span>lokal · LLM milikmu</span>
+        </span>
+      </a>
+      <nav class="topnav" aria-label="Navigasi utama">
+        <a href="#/" id="nav-home" class="nav-link">Dasbor</a>
+        <a href="#/settings" id="nav-settings" class="nav-link">Pengaturan LLM</a>
+        <a href="#/settings" id="llm-chip" class="llm-chip" title="Konfigurasi LLM">LLM belum diatur</a>
+      </nav>
+    </div>
+  </header>
+
+  <main id="app" class="app" aria-live="polite"></main>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <div id="modal" class="modal hidden" role="presentation">
+    <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="modal-title" aria-describedby="modal-text">
+      <h2 id="modal-title"></h2>
+      <p id="modal-text"></p>
+      <div class="modal-actions">
+        <button id="modal-cancel" class="btn" type="button">Batal</button>
+        <button id="modal-confirm" class="btn primary" type="button">Lanjut</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

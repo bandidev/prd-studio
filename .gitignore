@@ -1,0 +1,7 @@
+# Data lokal & kunci API — jangan pernah di-commit
+config.json
+data/
+
+# Artefak pengujian
+test/tmp/
+*.log

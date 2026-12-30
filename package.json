@@ -1,0 +1,14 @@
+{
+  "name": "prd-studio",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "PRD Studio lokal — alur pembuatan PRD ala BikinPakeAI (ide, pertanyaan, tech stack, PRD 7 bagian, fitur, roadmap, task) dengan LLM milikmu sendiri lewat 9router / OpenAI-compatible / Gemini / Anthropic.",
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node test/unit.mjs && node test/adapters.mjs && node test/e2e.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
