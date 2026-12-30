@@ -32,6 +32,7 @@
     handoffFiles: null,
     approvalBusy: false,
     contractsBusy: false,
+    testsBusy: false,
     settings: null,
     settingsUi: { models: [], modelsLoading: false, modelsError: null, testing: false, testResult: null, saving: false },
   };
@@ -1181,6 +1182,7 @@
       phase: kind === 'revise' ? 'revise' : 'draft',
       phaseLabel: kind === 'revise' ? 'AI sedang merevisi PRD…' : (p.strictMode !== false ? 'Menulis draft PRD (15 bagian)…' : 'Menulis PRD (15 bagian)…'),
       critic: null,
+      critics: [],
       controller,
     };
     state.step = 4;
@@ -1207,6 +1209,7 @@
             updateStreamDom();
           } else if (event === 'critic') {
             state.stream.critic = data;
+            if (Array.isArray(state.stream.critics)) state.stream.critics.push(data);
             updateStreamDom();
           }
         },
@@ -1241,7 +1244,11 @@
     if (cnt) cnt.textContent = `${s.text.length.toLocaleString('id-ID')} karakter`;
     const criticEl = document.getElementById('stream-critic');
     if (criticEl) {
-      if (s.critic) {
+      const list = Array.isArray(s.critics) ? s.critics : [];
+      if (list.length) {
+        criticEl.textContent = list.map((cr) => `Reviewer putaran ${cr.round || list.indexOf(cr) + 1}${cr.maxRounds ? `/${cr.maxRounds}` : ''}: skor ${cr.score ?? '-'} · ${(cr.issues || []).length} isu${cr.verdict ? ` · ${cr.verdict}` : ''}${cr.summary ? ` — ${cr.summary}` : ''}`).join(' | ');
+        criticEl.classList.remove('hidden');
+      } else if (s.critic) {
         criticEl.textContent = `Reviewer: skor ${s.critic.score ?? '-'} · ${(s.critic.issues || []).length} isu${s.critic.summary ? ` — ${s.critic.summary}` : ''}`;
         criticEl.classList.remove('hidden');
       } else {
@@ -1264,7 +1271,7 @@
       el('p', { class: 'muted small', style: 'margin:0 0 8px' }, s.kind === 'revise'
         ? 'Teks muncul bertahap dari LLM milikmu. Versi baru disimpan otomatis setelah selesai — jangan tutup halaman ini.'
         : (state.project && state.project.strictMode !== false
-          ? 'Mode ketat: draft → reviewer menilai dengan rubrik → revisi otomatis → validator. Versi final disimpan setelah selesai — jangan tutup halaman ini.'
+          ? 'Mode ketat: draft → reviewer 2 putaran (critic → revisi otomatis → critic) → validator. Versi final disimpan setelah selesai — jangan tutup halaman ini.'
           : 'Teks muncul bertahap dari LLM milikmu. Versi baru disimpan otomatis setelah selesai — jangan tutup halaman ini.')),
       el('p', { class: 'stream-critic hidden', id: 'stream-critic' }),
       pre
@@ -1999,11 +2006,13 @@
     ['openapi.yaml', 'Kontrak API OpenAPI 3.1'],
     ['schema.sql', 'DDL PostgreSQL'],
     ['acceptance-tests.md', 'Skenario Gherkin per fitur'],
-    ['traceability.md', 'Matriks FR → fitur → task'],
+    ['traceability.md', 'Matriks FR → fitur → endpoint → tabel → test → task'],
     ['tasks.json', 'Daftar task implementasi'],
-    ['AGENTS.md', 'Instruksi untuk AI coding agent'],
+    ['AGENTS.md', 'Instruksi untuk AI coding agent (struktur & pin versi)'],
+    ['PROJECT_STRUCTURE.md', 'Struktur folder wajib'],
+    ['.env.example', 'Daftar environment variable'],
     ['definition-of-done.md', 'Checklist Definition of Done'],
-    ['readiness-report.md', 'Laporan skor kesiapan'],
+    ['readiness-report.md', 'Laporan skor kesiapan & validasi kontrak'],
   ];
 
   function latestVersionOf(p) {
@@ -2071,6 +2080,33 @@
         ),
         el('button', { class: 'btn', type: 'button', disabled: state.contractsBusy, onclick: () => generateContracts() },
           state.contractsBusy ? spinner(true) : svgIcon('file', 14), state.contractsBusy ? 'Menggenerate kontrak…' : (contracts ? 'Generate ulang kontrak' : 'Generate kontrak mesin'))
+      ),
+      contracts && contracts.validation ? (() => {
+        const v = contracts.validation;
+        const os = (v.openapi && v.openapi.stats) || {};
+        const ss = (v.sql && v.sql.stats) || {};
+        const cls = v.ok ? 'readiness-warnings' : 'readiness-blockers';
+        return el('div', { class: cls, style: 'margin-top:10px' },
+          el('strong', {}, v.ok ? `Validasi statis: 0 error (${contracts.attempts || 1} percobaan)` : `Validasi statis: ${v.errors.length} error`),
+          el('span', { class: 'faint small', style: 'display:block' }, `OpenAPI ${os.operations || 0} operasi (cakupan ${os.total ? Math.round((os.coverage || 0) * 100) : 0}%) · SQL ${ss.tables || 0} tabel, ${ss.foreignKeys || 0} FK, ${ss.indexes || 0} index (cakupan ${ss.total ? Math.round((ss.coverage || 0) * 100) : 0}%) · validasi statis, bukan engine PostgreSQL nyata`),
+          (v.errors || []).length ? el('ul', {}, ...v.errors.slice(0, 6).map((e) => el('li', {}, e))) : null
+        );
+      })() : null
+    ));
+
+    // Test scaffold box
+    const testProj = p.tests;
+    const testFileCount = testProj && Array.isArray(testProj.files) ? testProj.files.length : 0;
+    wrap.append(el('div', { class: 'handoff-box' },
+      el('div', { class: 'handoff-box-head' },
+        el('div', {},
+          el('h3', {}, 'Scaffold test executable (Playwright + Vitest)'),
+          el('p', { class: 'muted small', style: 'margin:0' }, testProj
+            ? `Siap: ${testFileCount} file test (${testProj.hasPlaywright ? 'Playwright' : 'tanpa Playwright'} + ${testProj.hasVitest ? 'Vitest' : 'tanpa Vitest'}) · digenerate ${formatDate(testProj.generatedAt, true)} · total ${testProj.files.reduce((s, f) => s + f.content.length, 0).toLocaleString('id-ID')} karakter`
+            : 'Generate kerangka test executable (tests/e2e/*.spec.ts Playwright + tests/api/*.test.ts Vitest) dari PRD untuk melengkapi bundle.')
+        ),
+        el('button', { class: 'btn', type: 'button', disabled: state.testsBusy, onclick: () => generateTests() },
+          state.testsBusy ? spinner(true) : svgIcon('file', 14), state.testsBusy ? 'Menggenerate test…' : (testProj ? 'Generate ulang test' : 'Generate test scaffold'))
       )
     ));
 
@@ -2090,7 +2126,8 @@
       )
     );
     const fileList = el('div', { class: 'handoff-files' });
-    for (const [name, desc] of HANDOFF_FILES) {
+    const allFiles = [...HANDOFF_FILES, ...((p.tests && Array.isArray(p.tests.files)) ? p.tests.files.map((f) => [f.path, 'Scaffold test executable']) : [])];
+    for (const [name, desc] of allFiles) {
       fileList.append(el('div', { class: 'handoff-file' },
         el('div', { style: 'min-width:0' },
           el('code', { class: 'handoff-filename' }, name),
@@ -2140,12 +2177,40 @@
       state.project.contracts = data.contracts;
       state.handoffFiles = null;
       state.contractsBusy = false;
-      toast('Kontrak mesin (OpenAPI + SQL) berhasil dibuat.', 'success');
+      const v = data.contracts && data.contracts.validation;
+      if (v && !v.ok) toast(`Kontrak dibuat, tetapi validasi statis menemukan ${v.errors.length} error. Lihat detail di kotak kontrak.`, 'error');
+      else toast(`Kontrak mesin (OpenAPI + SQL) berhasil dibuat & lolos validasi statis.`, 'success');
       render();
+      refreshReadiness();
     } catch (e) {
       state.contractsBusy = false;
       render();
       toast(e.message || 'Gagal generate kontrak mesin.', 'error');
+    }
+  }
+
+  async function generateTests() {
+    const p = state.project;
+    if (!p || state.testsBusy) return;
+    if (!configReady()) { toast('Atur LLM dulu di Pengaturan LLM.', 'error'); location.hash = '#/settings'; return; }
+    if (p.tests) {
+      const ok = await confirmModal({ title: 'Generate ulang scaffold test?', text: 'File test scaffold yang ada akan diganti dengan hasil baru dari AI.', confirmLabel: 'Generate ulang' });
+      if (!ok) return;
+    }
+    state.testsBusy = true;
+    render();
+    try {
+      const data = await api(`/api/projects/${p.id}/tests`, { method: 'POST', body: {} });
+      state.project.tests = data.tests;
+      state.handoffFiles = null;
+      state.testsBusy = false;
+      toast(`Test scaffold (${data.tests.files.length} file) berhasil dibuat.`, 'success');
+      render();
+      refreshReadiness();
+    } catch (e) {
+      state.testsBusy = false;
+      render();
+      toast(e.message || 'Gagal generate test scaffold.', 'error');
     }
   }
 

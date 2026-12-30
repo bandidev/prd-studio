@@ -11,12 +11,13 @@ import {
   TECH_FIELDS, EXPERIENCE_OPTIONS, BUDGET_OPTIONS, DEFAULT_TECH_STACK,
 } from './lib/options.mjs';
 import {
-  titleMessages, questionsMessages, prdMessages, reviseMessages, criticMessages, reviseIssuesMessages, contractsMessages,
+  titleMessages, questionsMessages, prdMessages, reviseMessages, criticMessages, reviseIssuesMessages, compactMessages, contractsMessages, contractsRepairMessages, testsMessages,
   featuresMessages, featuresCompactMessages, featuresRepairMessages, roadmapMessages, tasksMessages,
   SYSTEM_FEATURES, SYSTEM_TASKS,
 } from './lib/prompts.mjs';
-import { extractJson, normalizeQuestions, normalizeFeatures, normalizeRoadmap, normalizeTasks, normalizeCritic, normalizeContracts } from './lib/parse.mjs';
+import { extractJson, normalizeQuestions, normalizeFeatures, normalizeRoadmap, normalizeTasks, normalizeCritic, normalizeContracts, normalizeTests } from './lib/parse.mjs';
 import { evaluateReadiness, allRequirementIds } from './lib/validate.mjs';
+import { validateContracts, prdEndpoints } from './lib/contracts.mjs';
 import { buildHandoffFiles } from './lib/handoff.mjs';
 
 const PORT = Number(process.env.PORT || 4310);
@@ -158,48 +159,123 @@ async function streamPrd(res, project, { kind, instruction, strict = false }) {
     let finalText = draft;
     let note = 'Generate PRD';
     let critic = null;
+    const critics = [];
+    let revisions = 0;
 
     if (strict) {
-      send('phase', { phase: 'critic', label: 'Reviewer menilai draft dengan rubrik kesiapan…' });
-      const draftEval = evaluateReadiness({ ...project, documents: [{ version: 999, content: draft }] }, { stage: 'prd' });
-      let criticResult = null;
-      try {
-        const raw = await complete(config, criticMessages(project, draft));
-        criticResult = normalizeCritic(extractJson(raw));
-      } catch { criticResult = null; }
-      critic = criticResult || { score: null, verdict: 'perlu_perbaikan', summary: 'Reviewer tidak mengembalikan JSON valid; revisi memakai catatan validator.', issues: [] };
-      send('critic', critic);
-      const validatorIssues = [...draftEval.blockers, ...draftEval.warnings].slice(0, 12);
-      const hasIssues = (critic.issues && critic.issues.length > 0) || validatorIssues.length > 0;
-      if (hasIssues) {
-        send('phase', { phase: 'revise', label: 'Memperbaiki berdasarkan catatan reviewer…' });
+      /* Loop reviewer maks 2 putaran: critic → revisi → critic → revisi (bila perlu) → pilih kandidat terbaik. */
+      const MAX_ROUNDS = 2;
+      const evaluate = (text) => evaluateReadiness({ ...project, documents: [{ version: 999, content: text }] }, { stage: 'prd' });
+      const criticAcceptable = (cr) => !!cr && cr.verdict === 'siap' && Number(cr.score) >= 90
+        && !(cr.issues || []).some((i) => i.severity === 'blocker' || i.severity === 'major');
+      const history = [];
+      const candidates = [];
+      let current = draft;
+      let currentEval = evaluate(draft);
+
+      for (let round = 1; round <= MAX_ROUNDS; round += 1) {
+        send('phase', { phase: 'critic', round, maxRounds: MAX_ROUNDS, label: `Reviewer putaran ${round}/${MAX_ROUNDS} menilai PRD dengan rubrik kesiapan…` });
+        let criticResult = null;
         try {
-          const rp = reviseIssuesMessages(project, draft, critic.issues || [], validatorIssues);
+          const raw = await complete(config, criticMessages(project, current, { round, maxRounds: MAX_ROUNDS, history }));
+          criticResult = normalizeCritic(extractJson(raw));
+        } catch { criticResult = null; }
+        const cr = criticResult || { score: null, verdict: 'perlu_perbaikan', summary: 'Reviewer tidak mengembalikan JSON valid; revisi memakai catatan validator.', issues: [] };
+        critics.push({ ...cr, round });
+        send('critic', { ...cr, round, maxRounds: MAX_ROUNDS });
+        candidates.push({ text: current, eval: currentEval, critic: cr, round });
+        const acceptable = criticAcceptable(cr) && currentEval.ready;
+        history.push({ round, score: cr.score, issues: (cr.issues || []).length, fixed: false });
+        if (acceptable) break;
+
+        const validatorIssues = [...currentEval.blockers, ...currentEval.warnings].slice(0, 12);
+        const hasIssues = (cr.issues && cr.issues.length > 0) || validatorIssues.length > 0;
+        if (!hasIssues) break;
+
+        send('phase', { phase: 'revise', round, maxRounds: MAX_ROUNDS, label: `Memperbaiki berdasarkan catatan reviewer (revisi ${round}/${MAX_ROUNDS})…` });
+        try {
+          const rp = reviseIssuesMessages(project, current, cr.issues || [], validatorIssues);
           const revised = (await streamChat(config, { system: rp.system, messages: rp.messages, onDelta: deltaFor('revise'), signal: ac.signal })).trim();
-          if (revised) {
-            const revEval = evaluateReadiness({ ...project, documents: [{ version: 999, content: revised }] }, { stage: 'prd' });
-            // Pilih revisi bila ia tetap siap (mengatasi isu reviewer); jika tidak, pakai yang skornya lebih tinggi.
-            const pickRevised = revEval.ready || (!draftEval.ready && revEval.score > draftEval.score);
-            if (pickRevised) { finalText = revised; note = 'Generate PRD (mode ketat)'; }
-          }
-        } catch { /* pakai draft */ }
+          if (!revised) break;
+          current = revised;
+          currentEval = evaluate(revised);
+          history[history.length - 1].fixed = true;
+          revisions += 1;
+        } catch { break; }
       }
-      if (note === 'Generate PRD' && !hasIssues) note = 'Generate PRD (mode ketat)';
+      // Revisi terakhir (setelah critic putaran terakhir) ikut menjadi kandidat meski belum dinilai critic lagi.
+      const lastCandidate = candidates[candidates.length - 1];
+      if (lastCandidate && current !== lastCandidate.text) {
+        candidates.push({ text: current, eval: currentEval, critic: null, round: MAX_ROUNDS, finalRevision: true });
+      }
+
+      // Pemilihan akhir: kandidat siap & diterima reviewer dulu, utamakan yang ringkas (≤ 30.000 karakter),
+      // lalu skor validator (+ setengah skor critic) tertinggi.
+      const ranked = candidates.map((cand, idx) => {
+        const criticScore = cand.critic && Number.isFinite(Number(cand.critic.score))
+          ? Number(cand.critic.score)
+          : (critics.length ? Number(critics[critics.length - 1].score) || 0 : 0);
+        const rank = (cand.eval.ready ? 1000 : 0)
+          + (criticAcceptable(cand.critic) ? 500 : 0)
+          + (cand.text.length <= 30000 ? 200 : 0)
+          + cand.eval.score + criticScore / 2 + idx * 0.01;
+        return { cand, rank };
+      }).sort((a, b) => b.rank - a.rank);
+      let best = ranked[0].cand;
+      // Bila kandidat terbaik masih melebihi batas keras 30.000 karakter, lakukan kompaksi (maks 2 percobaan).
+      let compactSource = best.text;
+      for (let attempt = 1; attempt <= 2 && compactSource.length > 30000; attempt += 1) {
+        send('phase', { phase: 'revise', round: MAX_ROUNDS, maxRounds: MAX_ROUNDS, label: `Meringkas PRD agar ≤ 30.000 karakter (kompaksi ${attempt}/2, ${compactSource.length} karakter)…` });
+        try {
+          const cp = compactMessages(project, compactSource, { target: attempt === 1 ? 28000 : 27500, attempt });
+          const compacted = (await streamChat(config, { system: cp.system, messages: cp.messages, onDelta: deltaFor('revise'), signal: ac.signal })).trim();
+          if (!compacted || compacted.length >= compactSource.length) break;
+          compactSource = compacted;
+          const compactEval = evaluate(compacted);
+          if (compacted.length <= 30000 && compactEval.ready) {
+            best = { text: compacted, eval: compactEval, critic: best.critic, round: best.round, compacted: true };
+            candidates.push({ text: compacted, eval: compactEval, critic: best.critic, round: MAX_ROUNDS, compacted: true });
+            break;
+          }
+        } catch { break; }
+      }
+      finalText = best.text;
+      if (best.critic) critic = best.critic;
+      else if (critics.length) critic = critics[critics.length - 1];
+      note = 'Generate PRD (mode ketat)';
+      // Simpan ringkasan putaran reviewer untuk riwayat & audit.
+      project.prdReview = {
+        rounds: critics.length,
+        revisions,
+        history,
+        candidates: candidates.map((cand) => ({
+          round: cand.round,
+          chars: cand.text.length,
+          validatorScore: cand.eval.score,
+          ready: cand.eval.ready,
+          criticScore: cand.critic ? cand.critic.score : null,
+          criticVerdict: cand.critic ? cand.critic.verdict : null,
+          compacted: !!cand.compacted,
+          chosen: cand === best,
+        })),
+      };
     }
 
     const doc = addDocument(project, finalText, 'PRD', note);
     project.step = Math.max(Number(project.step) || 1, 4);
     if (critic) {
       if (!Array.isArray(project.chat)) project.chat = [];
+      const roundText = critics.map((cr, i) => `putaran ${i + 1}/${critics.length}: skor ${cr.score ?? '-'} · ${(cr.issues || []).length} isu`).join(' → ');
+      const revisedNote = revisions > 0 ? `PRD diperbaiki otomatis (${revisions} revisi)` : 'draft dipakai';
       project.chat.push({
         role: 'assistant',
-        content: `Reviewer: skor ${critic.score ?? '-'} · ${(critic.issues || []).length} isu${note.includes('ketat') ? ' · PRD diperbaiki otomatis' : ' · draft dipakai'}`,
+        content: `Reviewer ${roundText} · ${revisedNote}`,
         version: doc.version,
         createdAt: new Date().toISOString(),
       });
     }
     saveProject(project);
-    send('done', { document: doc, version: doc.version, critic });
+    send('done', { document: doc, version: doc.version, critic, critics, revisions });
   } catch (err) {
     send('error', { message: (err && err.message) || 'Gagal membuat PRD.' });
   } finally {
@@ -343,11 +419,63 @@ async function handleContracts(project, res) {
   const prd = latestDocument(project);
   if (!prd) throw httpError(400, 'Buat PRD dulu sebelum generate kontrak mesin.');
   const config = loadConfig();
-  const raw = await complete(config, contractsMessages(project, prd.content));
-  const contracts = normalizeContracts(extractJson(raw));
-  project.contracts = { ...contracts, generatedAt: new Date().toISOString(), model: config.model || '', prdVersion: prd.version };
+  const build = async (prompts) => {
+    const raw = await complete(config, prompts);
+    const contracts = normalizeContracts(extractJson(raw));
+    const validation = validateContracts(contracts, prd.content);
+    return { contracts, validation };
+  };
+  let attempt = null;
+  let firstErr = null;
+  try { attempt = await build(contractsMessages(project, prd.content)); }
+  catch (e) { firstErr = e; }
+
+  // Bila hasil pertama gagal validasi statis (YAML/SQL), coba perbaiki sekali dengan umpan balik validator.
+  let repaired = null;
+  if (!attempt || !attempt.validation.ok) {
+    try {
+      const prev = attempt ? attempt.contracts : { openapiYaml: '', schemaSql: '' };
+      const errors = attempt ? attempt.validation.errors : [`Hasil sebelumnya tidak bisa diproses: ${(firstErr && firstErr.message) || 'JSON tidak valid'}`];
+      repaired = await build(contractsRepairMessages(project, prd.content, prev, errors));
+    } catch { /* simpan hasil yang ada */ }
+  }
+  let pick = attempt;
+  if (!pick) pick = repaired;
+  else if (repaired) {
+    const aOk = attempt.validation.ok;
+    const rOk = repaired.validation.ok;
+    if (!aOk && (rOk || repaired.validation.errors.length <= attempt.validation.errors.length)) pick = repaired;
+  }
+  if (!pick) throw new Error(`Gagal generate kontrak mesin: ${(firstErr && firstErr.message) || 'JSON tidak valid'}. Coba lagi atau gunakan model lain.`);
+
+  project.contracts = {
+    ...pick.contracts,
+    generatedAt: new Date().toISOString(),
+    model: config.model || '',
+    prdVersion: prd.version,
+    validation: pick.validation,
+    attempts: repaired ? 2 : 1,
+  };
   saveProject(project);
   sendJson(res, 200, { contracts: project.contracts });
+}
+
+async function handleTests(project, res) {
+  const prd = latestDocument(project);
+  if (!prd) throw httpError(400, 'Buat PRD dulu sebelum generate scaffold test.');
+  const config = loadConfig();
+  const raw = await complete(config, testsMessages(project, prd.content, prdEndpoints(prd.content)));
+  const files = normalizeTests(extractJson(raw));
+  project.tests = {
+    files,
+    generatedAt: new Date().toISOString(),
+    model: config.model || '',
+    prdVersion: prd.version,
+    hasPlaywright: files.some((f) => /@playwright\/test/.test(f.content) || /\.spec\.(ts|js)$/.test(f.path)),
+    hasVitest: files.some((f) => /from\s+['"]vitest['"]/.test(f.content) || /\.test\.(ts|js)$/.test(f.path)),
+  };
+  saveProject(project);
+  sendJson(res, 200, { tests: project.tests });
 }
 
 async function handleRoadmap(project, res) {
@@ -525,6 +653,7 @@ async function route(req, res) {
   if (action === 'roadmap') return handleRoadmap(project, res);
   if (action === 'tasks') return handleTasks(project, res);
   if (action === 'contracts') return handleContracts(project, res);
+  if (action === 'tests') return handleTests(project, res);
   if (action === 'approve') {
     const body = await readJson(req);
     const version = Number.parseInt(body.version, 10);

@@ -291,7 +291,7 @@ async function main() {
   check('streaming 3 fase terlihat: draft → reviewer → revisi', prd1.seen.stream && prd1.seen.critic && prd1.seen.revisePhase, prd1.seen);
   check('PRD 15 bagian lengkap + hasil revisi reviewer', PRD_HEADINGS.every((h) => prd1.content.includes(h)) && prd1.content.includes('> Catatan revisi: perbaikan otomatis berdasarkan review') && prd1.len > 15000, { len: prd1.len });
   check('PRD tersimpan sebagai versi 1 (mode ketat)', prd1.versions.length === 1 && /Versi 1 \(terbaru\).*mode ketat/.test(prd1.versions[0]) && /versi 1/.test(prd1.toast), { version: prd1.versions[0], toast: prd1.toast });
-  check('catatan reviewer tercatat di riwayat', prd1.chat.some((c) => /Reviewer: skor 86/.test(c)) && prd1.chat.some((c) => /diperbaiki otomatis/.test(c)), prd1.chat);
+  check('catatan reviewer 2 putaran tercatat di riwayat', prd1.chat.some((c) => /Reviewer putaran 1\/2: skor 86/.test(c)) && prd1.chat.some((c) => /putaran 2\/2: skor 88/.test(c)) && prd1.chat.some((c) => /diperbaiki otomatis \(2 revisi\)/.test(c)), prd1.chat);
   await waitUntil(`document.querySelector('.readiness-score')`, 15000, 'readiness PRD');
   const ready1 = await cdp.eval(`({ score: document.querySelector('.readiness-score')?.textContent, badge: document.querySelector('.readiness-card .badge')?.textContent, label: document.querySelector('.readiness-title .faint')?.textContent || '' })`);
   check('panel kesiapan (tahap PRD): skor 100 & SIAP', ready1.score === '100' && ready1.badge === 'SIAP', ready1);
@@ -304,6 +304,8 @@ async function main() {
   const full1 = (await (await fetch(`${APP}/api/projects/${projAfterPrd.id}`)).json()).project;
   check('data proyek tersimpan di server lokal', full1.techStack.backend === 'nodejs' && full1.techStack.database === 'postgresql' && full1.techStack.deployment === 'docker' && full1.documents.length === 1 && full1.questionAnswers.answers['real-user'].includes('(diedit e2e)') && full1.strictMode === true, { stack: full1.techStack, docs: full1.documents.length });
   check('jawaban multi-choice tersimpan 4 pilihan', Array.isArray(full1.questionAnswers.answers['must-have-features']) && full1.questionAnswers.answers['must-have-features'].length === 4, full1.questionAnswers.answers['must-have-features']);
+  const reviewMeta = full1.prdReview;
+  check('loop reviewer 2 putaran tersimpan (audit prdReview)', !!reviewMeta && reviewMeta.rounds === 2 && reviewMeta.revisions === 2 && reviewMeta.candidates.length === 3 && reviewMeta.candidates.some((x) => x.chosen), reviewMeta ? { rounds: reviewMeta.rounds, revisions: reviewMeta.revisions, candidates: reviewMeta.candidates.length } : null);
 
   /* ---------- 5. Edit manual → versi 2 ---------- */
   await ev(`
@@ -422,7 +424,8 @@ async function main() {
 
   await sleep(400);
   const readyFull = (await (await fetch(`${APP}/api/projects/${projAfterPrd.id}/readiness?stage=full`)).json()).readiness;
-  check('readiness penuh setelah fitur + task: skor 100, SIAP, 0 blocker', readyFull.score === 100 && readyFull.ready === true && readyFull.blockers.length === 0, { score: readyFull.score, blockers: readyFull.blockers.length, stats: readyFull.stats });
+  const contractsCat = readyFull.categories.find((c) => c.id === 'contracts');
+  check('readiness penuh sebelum kontrak: fitur+task+traceability lengkap, blocker kontrak & scaffold terdeteksi', readyFull.score >= 85 && readyFull.ready === false && contractsCat && readyFull.blockers.some((b) => /Kontrak mesin/.test(b)) && readyFull.warnings.some((w) => /Scaffold test/.test(w)) && readyFull.stats.frEndpointCoverage === 10 && readyFull.stats.frTableCoverage === 10 && readyFull.stats.frTestCoverage === 10, { score: readyFull.score, blockers: readyFull.blockers.length, warnings: readyFull.warnings.slice(0, 4) });
 
   await cdp.send('Page.reload');
   await waitUntil(`document.querySelectorAll('.task-card').length === 21`, 15000, 'reload task');
@@ -461,7 +464,7 @@ async function main() {
   await installHelpers();
   await ev(`__t.step('Handoff'); return true;`);
   await waitUntil(`/Handoff ke AI coding/.test(document.querySelector('.step-head h2')?.textContent || '')`, 5000, 'step handoff');
-  await waitUntil(`document.querySelector('.readiness-score')?.textContent === '100' && /SIAP/.test(document.querySelector('.readiness-card .badge')?.textContent || '')`, 15000, 'readiness penuh di handoff');
+  await waitUntil(`document.querySelector('.readiness-score')?.textContent === '91' && /BELUM SIAP/.test(document.querySelector('.readiness-card .badge')?.textContent || '')`, 15000, 'readiness penuh sebelum kontrak di handoff');
   const h1 = await cdp.eval(`({
     boxes: document.querySelectorAll('.handoff-box').length,
     files: document.querySelectorAll('.handoff-file').length,
@@ -469,9 +472,9 @@ async function main() {
     approvalText: document.querySelector('.handoff-box p')?.textContent || '',
     approveBtn: [...document.querySelectorAll('.handoff-box button')].some(b => /Setujui PRD v3/.test(b.textContent)),
     contractBtn: [...document.querySelectorAll('.handoff-box button')].some(b => /Generate kontrak mesin/.test(b.textContent)),
-    stepsDone: [...document.querySelectorAll('.step-btn')].map(b => b.className),
+    testBtn: [...document.querySelectorAll('.handoff-box button')].some(b => /Generate test scaffold/.test(b.textContent)),
   })`);
-  check('handoff: 3 kotak (approval, kontrak, bundle) + 9 file + siap unduh', h1.boxes === 3 && h1.files === 9 && h1.allDisabled === false && h1.approveBtn === true && h1.contractBtn === true && /Belum disetujui/.test(h1.approvalText), { boxes: h1.boxes, files: h1.files, allDisabled: h1.allDisabled });
+  check('handoff awal: 4 kotak (approval, kontrak, test scaffold, bundle) + 11 file, tombol unduh terkunci', h1.boxes === 4 && h1.files === 11 && h1.allDisabled === true && h1.approveBtn === true && h1.contractBtn === true && h1.testBtn === true && /Belum disetujui/.test(h1.approvalText), { boxes: h1.boxes, files: h1.files, allDisabled: h1.allDisabled });
 
   await ev(`[...document.querySelectorAll('.handoff-box button')].find(b => /Setujui PRD v3/.test(b.textContent)).click(); return true;`);
   await waitUntil(`/Disetujui v3/.test(document.querySelector('.handoff-box .badge')?.textContent || '')`, 10000, 'approval');
@@ -479,11 +482,22 @@ async function main() {
   check('approval PRD v3 tersimpan (langkah Handoff ditandai selesai)', approved.badge === 'Disetujui v3' && /disetujui pada/.test(approved.text || '') && /done/.test(approved.step8 || ''), approved);
 
   await ev(`[...document.querySelectorAll('.handoff-box button')].find(b => /Generate kontrak mesin/.test(b.textContent)).click(); return true;`);
-  await waitUntil(`/Siap: openapi\\.yaml/.test(document.querySelector('.handoff-box p')?.textContent || '') || [...document.querySelectorAll('.handoff-box p')].some(p => /Siap: openapi\\.yaml/.test(p.textContent))`, 20000, 'kontrak mesin');
-  const contractState = await cdp.eval(`({ texts: [...document.querySelectorAll('.handoff-box p')].map(p => p.textContent).filter(t => /openapi\\.yaml/.test(t)), btn: [...document.querySelectorAll('.handoff-box button')].map(b => b.textContent.trim()).filter(t => /kontrak/i.test(t)) })`);
-  check('kontrak mesin (OpenAPI + SQL) ter-generate', contractState.texts.some((t) => /openapi\.yaml [\d.]+ karakter/.test(t)) && contractState.btn.includes('Generate ulang kontrak'), contractState);
+  await waitUntil(`[...document.querySelectorAll('.handoff-box p')].some(p => /Siap: openapi\\.yaml/.test(p.textContent))`, 20000, 'kontrak mesin');
+  const contractState = await cdp.eval(`({ texts: [...document.querySelectorAll('.handoff-box p')].map(p => p.textContent).filter(t => /openapi\\.yaml/.test(t)), btn: [...document.querySelectorAll('.handoff-box button')].map(b => b.textContent.trim()).filter(t => /kontrak/i.test(t)), validation: [...document.querySelectorAll('.handoff-box strong')].map(n => n.textContent).filter(t => /Validasi statis/.test(t)) })`);
+  check('kontrak mesin (OpenAPI + SQL) ter-generate & lolos validasi statis', contractState.texts.some((t) => /openapi\.yaml [\d.]+ karakter/.test(t)) && contractState.btn.includes('Generate ulang kontrak') && contractState.validation.some((t) => /0 error/.test(t)), contractState);
   const projWithContracts = (await (await fetch(`${APP}/api/projects/${projAfterPrd.id}`)).json()).project;
-  check('kontrak tersimpan valid di proyek', projWithContracts.contracts && /openapi:\s*3\.1\.0/.test(projWithContracts.contracts.openapiYaml) && /CREATE TABLE users/.test(projWithContracts.contracts.schemaSql), { yaml: projWithContracts.contracts?.openapiYaml?.length, sql: projWithContracts.contracts?.schemaSql?.length });
+  check('kontrak tersimpan valid di proyek (validasi statis 0 error)', projWithContracts.contracts && /openapi:\s*3\.1\.0/.test(projWithContracts.contracts.openapiYaml) && /CREATE TABLE users/.test(projWithContracts.contracts.schemaSql) && projWithContracts.contracts.validation && projWithContracts.contracts.validation.ok === true && projWithContracts.contracts.validation.errors.length === 0, { yaml: projWithContracts.contracts?.openapiYaml?.length, sql: projWithContracts.contracts?.schemaSql?.length, ok: projWithContracts.contracts?.validation?.ok });
+
+  await ev(`[...document.querySelectorAll('.handoff-box button')].find(b => /Generate test scaffold/.test(b.textContent)).click(); return true;`);
+  await waitUntil(`[...document.querySelectorAll('.handoff-box p')].some(p => /Siap: 4 file test/.test(p.textContent))`, 20000, 'test scaffold');
+  const testState = await cdp.eval(`({ texts: [...document.querySelectorAll('.handoff-box p')].map(p => p.textContent).filter(t => /file test/.test(t)), btn: [...document.querySelectorAll('.handoff-box button')].map(b => b.textContent.trim()).filter(t => /test/i.test(t)), files: document.querySelectorAll('.handoff-file').length })`);
+  check('test scaffold (Playwright + Vitest) ter-generate: 4 file, total 15 file bundle', testState.texts.some((t) => /Playwright \+ Vitest|Playwright.*Vitest/.test(t)) && testState.btn.includes('Generate ulang test') && testState.files === 15, testState);
+  const projWithTests = (await (await fetch(`${APP}/api/projects/${projAfterPrd.id}`)).json()).project;
+  check('test scaffold tersimpan (Playwright + Vitest)', projWithTests.tests && projWithTests.tests.files.length === 4 && projWithTests.tests.hasPlaywright === true && projWithTests.tests.hasVitest === true && projWithTests.tests.files.every((f) => f.path.startsWith('tests/')), { files: projWithTests.tests?.files?.map((f) => f.path) });
+
+  await waitUntil(`document.querySelector('.readiness-score')?.textContent === '100' && /SIAP/.test(document.querySelector('.readiness-card .badge')?.textContent || '')`, 15000, 'readiness penuh 100 setelah kontrak + test scaffold');
+  const readyFinal = await cdp.eval(`({ allDisabled: document.getElementById('handoff-all-btn').disabled, score: document.querySelector('.readiness-score')?.textContent, badge: document.querySelector('.readiness-card .badge')?.textContent })`);
+  check('readiness penuh setelah kontrak + test scaffold: 100, SIAP, tombol unduh aktif', readyFinal.score === '100' && readyFinal.badge === 'SIAP' && readyFinal.allDisabled === false, readyFinal);
   await shot('e2e-08-handoff.png');
 
   // Unduh satu file (PRD.md) lalu semua file
@@ -491,24 +505,44 @@ async function main() {
   const prdFile = await waitFile('PRD.md');
   check('unduh PRD.md dari bundle handoff', !!prdFile && fs.readFileSync(prdFile, 'utf8').includes('## 15. Out of Scope, Asumsi, Glossary & Open Questions'), prdFile ? `${fs.statSync(prdFile).size} bytes` : 'tidak ada');
   await ev(`document.getElementById('handoff-all-btn').click(); return true;`);
-  const bundleNames = ['openapi.yaml', 'schema.sql', 'acceptance-tests.md', 'traceability.md', 'tasks.json', 'AGENTS.md', 'definition-of-done.md', 'readiness-report.md'];
+  const bundleNames = ['openapi.yaml', 'schema.sql', 'acceptance-tests.md', 'traceability.md', 'tasks.json', 'AGENTS.md', 'PROJECT_STRUCTURE.md', '.env.example', 'definition-of-done.md', 'readiness-report.md'];
   const got = {};
-  for (const name of bundleNames) got[name] = !!(await waitFile(name, 20000));
-  check('Unduh semua file: 9 artefak lengkap', bundleNames.every((n) => got[n]), got);
-  const readDl = (name) => { try { return fs.readFileSync(path.join(downloadDir, name), 'utf8'); } catch { return ''; } };
+  const dlMap = {}; // nama di bundle → nama file aktual di folder unduhan (browser bisa menormalisasi nama)
+  const expectedDl = [...bundleNames, ...projWithTests.tests.files.map((f) => f.path)];
+  const existsDl = (n) => { try { return fs.statSync(path.join(downloadDir, n)).isFile(); } catch { return false; } };
+  const resolveDl = (name) => {
+    const cands = [name];
+    if (name.startsWith('.')) cands.push(name.replace(/^\./, ''));
+    if (name.includes('/')) { cands.push(name.replace(/\//g, '_')); cands.push(path.basename(name)); }
+    return cands.find(existsDl) || null;
+  };
+  for (let i = 0; i < 120; i += 1) {
+    for (const n of expectedDl) if (!dlMap[n]) { const r = resolveDl(n); if (r) dlMap[n] = r; }
+    if (expectedDl.every((n) => dlMap[n])) break;
+    await sleep(250);
+  }
+  const testDl = {};
+  for (const tf of projWithTests.tests.files) testDl[tf.path] = !!dlMap[tf.path];
+  for (const name of bundleNames) got[name] = !!dlMap[name];
+  const dlListing = fs.readdirSync(downloadDir).sort();
+  check('Unduh semua file: 15 artefak lengkap (10 statis + 4 test scaffold)', bundleNames.every((n) => got[n]) && Object.values(testDl).every(Boolean), { got, testDl, dlListing });
+  const readDl = (name) => { try { return fs.readFileSync(path.join(downloadDir, dlMap[name] || name), 'utf8'); } catch { return ''; } };
   const openapi = readDl('openapi.yaml');
   const sql = readDl('schema.sql');
   const agents = readDl('AGENTS.md');
   const trace = readDl('traceability.md');
   const report = readDl('readiness-report.md');
   const accTests = readDl('acceptance-tests.md');
+  const structure = readDl('PROJECT_STRUCTURE.md');
+  const envEx = readDl('.env.example');
   let tasksJson = null;
   try { tasksJson = JSON.parse(readDl('tasks.json')); } catch { /* ignore */ }
   check('isi openapi.yaml & schema.sql valid', /openapi:\s*3\.1\.0/.test(openapi) && /\/api\/transactions:/.test(openapi) && /CREATE TABLE users/.test(sql) && /CREATE INDEX/.test(sql), { yaml: openapi.length, sql: sql.length });
-  check('AGENTS.md memuat instruksi & referensi bundle', /PRD\.md/.test(agents) && /openapi\.yaml/.test(agents) && /schema\.sql/.test(agents) && /acceptance-tests\.md/.test(agents) && /FR-001/.test(agents) && /Jangan menambah fitur di luar PRD/.test(agents), agents.length);
-  check('traceability.md: semua FR terpetakan, 0 yatim', /Total FR: 10 · FR yatim: 0/.test(trace) && /\| FR-001 \| Autentikasi & Peran/.test(trace), trace.split('\n').slice(-2).join(' ').slice(0, 90));
+  check('AGENTS.md memuat instruksi, pin versi & lockfile, referensi bundle', /PRD\.md/.test(agents) && /openapi\.yaml/.test(agents) && /schema\.sql/.test(agents) && /acceptance-tests\.md/.test(agents) && /PROJECT_STRUCTURE\.md/.test(agents) && /\.env\.example/.test(agents) && /lockfile/.test(agents) && /FR-001/.test(agents) && /Jangan menambah fitur di luar PRD/.test(agents), agents.length);
+  check('PROJECT_STRUCTURE.md & .env.example lengkap', /tests\/e2e\//.test(structure) && /tests\/api\//.test(structure) && /tests\/e2e\/cashier-flow\.spec\.ts/.test(structure) && /DATABASE_URL=/.test(envEx) && /E2E_BASE_URL=/.test(envEx) && /API_BASE_URL=/.test(envEx), { structure: structure.length, env: envEx.length });
+  check('traceability.md: semua FR terpetakan ke endpoint, tabel, test, task, 0 yatim', /Total FR: 10 · FR yatim: 0 · FR dengan endpoint: 10 · FR dengan tabel: 10 · FR dengan test case: 10 · FR dengan task: 10/.test(trace) && /\| FR-001 \| Autentikasi & Peran \|/.test(trace) && /POST \/api\/transactions/.test(trace) && /TC-\d+/.test(trace), trace.split('\n').slice(-1).join(' ').slice(0, 140));
   check('acceptance-tests.md memuat Gherkin semua fitur produk', /Skenario: Menambah produk valid/.test(accTests) && /Given pemilik sudah login/.test(accTests) && (accTests.match(/```gherkin/g) || []).length === 9, { gherkinBlocks: (accTests.match(/```gherkin/g) || []).length });
-  check('tasks.json valid (21 task) & readiness-report 100/100', tasksJson && tasksJson.tasks.length === 21 && /Skor: \*\*100\/100\*\*/.test(report) && /Status: \*\*SIAP\*\*/.test(report), { tasks: tasksJson?.tasks?.length });
+  check('tasks.json valid (21 task) & readiness-report 100/100 + kontrak valid', tasksJson && tasksJson.tasks.length === 21 && /Skor: \*\*100\/100\*\*/.test(report) && /Status: \*\*SIAP\*\*/.test(report) && /Kontrak mesin: valid \(0 error\)/.test(report) && /File test: 4/.test(report), { tasks: tasksJson?.tasks?.length });
 
   // Gate: PRD diubah dengan TBD → readiness turun, handoff 409 & tombol unduh nonaktif
   await ev(`__t.step('PRD'); return true;`);
@@ -530,8 +564,8 @@ async function main() {
   await ev(`__t.step('Handoff'); return true;`);
   await waitUntil(`document.querySelector('.readiness-score')?.textContent !== '100'`, 15000, 'handoff belum siap');
   await sleep(200);
-  const gate2 = await cdp.eval(`({ allDisabled: document.getElementById('handoff-all-btn').disabled, fileBtnsDisabled: [...document.querySelectorAll('.handoff-file button')].every(b => b.disabled), contractsCleared: ![...document.querySelectorAll('.handoff-box p')].some(p => /Siap: openapi\\.yaml/.test(p.textContent)), approvalStale: [...document.querySelectorAll('.handoff-box p')].some(p => /berubah sejak versi 3 disetujui/.test(p.textContent)) })`);
-  check('gate UI: tombol unduh nonaktif, kontrak lama direset, approval kedaluwarsa', gate2.allDisabled === true && gate2.fileBtnsDisabled === true && gate2.contractsCleared === true && gate2.approvalStale === true, gate2);
+  const gate2 = await cdp.eval(`({ allDisabled: document.getElementById('handoff-all-btn').disabled, fileBtnsDisabled: [...document.querySelectorAll('.handoff-file button')].every(b => b.disabled), contractsCleared: ![...document.querySelectorAll('.handoff-box p')].some(p => /Siap: openapi\\.yaml/.test(p.textContent)), testsCleared: ![...document.querySelectorAll('.handoff-box p')].some(p => /Siap: \\d+ file test/.test(p.textContent)), approvalStale: [...document.querySelectorAll('.handoff-box p')].some(p => /berubah sejak versi 3 disetujui/.test(p.textContent)) })`);
+  check('gate UI: tombol unduh nonaktif, kontrak & test scaffold lama direset, approval kedaluwarsa', gate2.allDisabled === true && gate2.fileBtnsDisabled === true && gate2.contractsCleared === true && gate2.testsCleared === true && gate2.approvalStale === true, gate2);
   await shot('e2e-09-handoff-gate.png');
 
   /* ---------- 14. Jalur error LLM (model mock-error) ---------- */

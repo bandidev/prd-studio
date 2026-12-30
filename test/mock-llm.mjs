@@ -1,6 +1,8 @@
 // Mock server LLM (OpenAI-compatible + Gemini + Anthropic) untuk pengujian E2E PRD Studio.
 // Meniru output model untuk alur Execution-Ready: 15 bagian, fitur ber-ID + Gherkin, reviewer, kontrak mesin.
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const PORT = Number(process.env.MOCK_PORT || 4399);
 const DELAY = Number(process.env.MOCK_DELAY || 5);
@@ -35,7 +37,6 @@ const NFR = [
   ['NFR-004', 'Data transaksi dan stok konsisten secara atomik; dua transaksi bersamaan pada produk yang sama tidak boleh membuat stok negatif.'],
   ['NFR-005', 'Semua halaman responsif pada lebar 360 px sampai 1440 px dan memenuhi WCAG 2.2 AA (kontras ≥ 4,5:1, navigasi keyboard, label ARIA).'],
   ['NFR-006', 'Waktu menggunakan zona Asia/Jakarta; format uang Rupiah (Rp 15.000) dan tanggal dd/MM/yyyy.'],
-  ['NFR-007', 'Kata sandi di-hash dengan Argon2id; tidak ada data sensitif yang ditulis ke log.'],
 ];
 
 const BR = [
@@ -43,7 +44,6 @@ const BR = [
   ['BR-002', 'Kembalian = nominal_bayar − total; transaksi ditolak bila nominal_bayar < total. Contoh: total Rp 9.500, bayar Rp 20.000, kembalian Rp 10.500.'],
   ['BR-003', 'Stok berkurang sebesar jumlah item dalam satu transaksi database; transaksi di-rollback bila stok < jumlah. Contoh: stok 5, jual 3 → sisa 2; jual 6 ditolak.'],
   ['BR-004', 'Sisa utang = jumlah_utang − Σ pelunasan; pelunasan melebihi sisa utang ditolak. Contoh: utang Rp 50.000, bayar Rp 20.000 → sisa Rp 30.000.'],
-  ['BR-005', 'Batas waktu laporan harian adalah 00:00–23:59 Asia/Jakarta; transaksi pukul 23:59 masuk hari yang sama, pukul 00:00 masuk hari berikutnya.'],
 ];
 
 function buildMockEnterprisePrd() {
@@ -51,7 +51,6 @@ function buildMockEnterprisePrd() {
   L.push('# PRD — Project Requirements Document', '');
   L.push('## 1. Overview', '');
   L.push('Aplikasi Kasir Warung adalah aplikasi web mobile-first untuk warung kelontong yang membantu pemilik mencatat penjualan, mengelola stok, mencatat utang pelanggan, dan melihat laporan harian dalam satu tempat. Saat ini pencatatan dilakukan di buku tulis sehingga rawan selisih hitungan, stok tidak diketahui secara real-time, dan utang pelanggan sulit dilacak.', '');
-  L.push('Aplikasi ini menyelesaikan masalah tersebut dengan alur kasir yang terukur, pengurangan stok otomatis dalam satu transaksi database, buku utang digital, dan laporan penjualan yang dihitung dari data transaksi. Pemilik warung memperoleh gambaran pemasukan harian tanpa menjumlah ulang catatan manual.', '');
   L.push('### Masalah yang Diselesaikan', '', '- Pencatatan manual di buku tulis memakan waktu 15–20 menit per malam untuk rekonsiliasi.', '- Stok tidak akurat sehingga barang habis tanpa peringatan.', '- Utang pelanggan sering terlupa dan tidak ada catatan pelunasan.', '');
   L.push('### Tujuan Utama Aplikasi', '', '- Mencatat satu transaksi penjualan dalam ≤ 15 detik.', '- Menjaga akurasi stok dengan pengurangan atomik setiap transaksi.', '- Menyediakan daftar utang pelanggan yang dapat dilacak dan dilunasi.', '- Menyajikan laporan harian dan bulanan yang akurat.', '');
   L.push('### Target Pengguna', '', '- Pemilik warung kelontong yang mengelola produk, stok, utang, dan laporan.', '- Kasir yang melayani transaksi penjualan harian.', '');
@@ -99,14 +98,14 @@ function buildMockEnterprisePrd() {
   L.push('Diagram alur transaksi:', '', '```mermaid', 'sequenceDiagram', '    actor K as Kasir', '    participant FE as Web App (React)', '    participant API as Backend API (Node.js)', '    participant DB as PostgreSQL', '    K->>FE: Pilih produk & buat transaksi', '    FE->>API: POST /api/transactions', '    API->>DB: BEGIN; lock produk; cek stok', '    API->>DB: INSERT transaksi & item; UPDATE stok', '    DB-->>API: COMMIT', '    API-->>FE: 201 total & kembalian', '```', '');
 
   L.push('## 6. Database Schema', '');
-  L.push('- **users**: menyimpan akun pemilik dan kasir.', '  - `id` (uuid, primary key)', '  - `name` (varchar 120, not null)', '  - `email` (varchar 255, unique, not null)', '  - `password_hash` (varchar 255, not null)', '  - `role` (varchar 20, check: owner/kasir)', '  - `created_at` (timestamp, not null)', '');
-  L.push('- **sessions**: menyimpan sesi login aktif.', '  - `id` (uuid, primary key)', '  - `user_id` (uuid, foreign key ke users)', '  - `token_hash` (varchar 255, unique)', '  - `expires_at` (timestamp, not null)', '');
-  L.push('- **products**: menyimpan produk warung.', '  - `id` (uuid, primary key)', '  - `name` (varchar 150, unique, not null)', '  - `price` (integer, check >= 0)', '  - `stock` (integer, check >= 0)', '  - `low_stock_threshold` (integer, default 5)', '  - `is_active` (boolean, default true)', '  - `created_at` (timestamp)', '');
-  L.push('- **transactions**: menyimpan transaksi penjualan.', '  - `id` (uuid, primary key)', '  - `cashier_id` (uuid, foreign key ke users)', '  - `total` (integer, check >= 0)', '  - `paid_amount` (integer)', '  - `change_amount` (integer)', '  - `status` (varchar 20: paid/void)', '  - `created_at` (timestamp)', '');
-  L.push('- **transaction_items**: item pada tiap transaksi.', '  - `id` (uuid, primary key)', '  - `transaction_id` (uuid, foreign key ke transactions)', '  - `product_id` (uuid, foreign key ke products)', '  - `quantity` (integer, check > 0)', '  - `price` (integer)', '');
-  L.push('- **debts**: utang pelanggan.', '  - `id` (uuid, primary key)', '  - `customer_name` (varchar 150)', '  - `amount` (integer, check > 0)', '  - `remaining` (integer, check >= 0)', '  - `due_date` (date)', '  - `created_at` (timestamp)', '');
-  L.push('- **debt_payments**: pelunasan utang.', '  - `id` (uuid, primary key)', '  - `debt_id` (uuid, foreign key ke debts)', '  - `amount` (integer, check > 0)', '  - `paid_at` (timestamp)', '');
-  L.push('- **audit_logs**: catatan audit aksi penting.', '  - `id` (uuid, primary key)', '  - `user_id` (uuid, foreign key ke users)', '  - `action` (varchar 80)', '  - `entity` (varchar 80)', '  - `entity_id` (uuid)', '  - `created_at` (timestamp)', '');
+  L.push('- **users** (FR-001, FR-010): menyimpan akun pemilik dan kasir.', '  - `id` (uuid, primary key)', '  - `name` (varchar 120, not null)', '  - `email` (varchar 255, unique, not null)', '  - `password_hash` (varchar 255, not null)', '  - `role` (varchar 20, check: owner/kasir)', '  - `created_at` (timestamp, not null)', '');
+  L.push('- **sessions** (FR-001): menyimpan sesi login aktif.', '  - `id` (uuid, primary key)', '  - `user_id` (uuid, foreign key ke users)', '  - `token_hash` (varchar 255, unique)', '  - `expires_at` (timestamp, not null)', '');
+  L.push('- **products** (FR-002, FR-003, FR-004, FR-007): menyimpan produk warung.', '  - `id` (uuid, primary key)', '  - `name` (varchar 150, unique, not null)', '  - `price` (integer, check >= 0)', '  - `stock` (integer, check >= 0)', '  - `low_stock_threshold` (integer, default 5)', '  - `is_active` (boolean, default true)', '  - `created_at` (timestamp)', '');
+  L.push('- **transactions** (FR-004, FR-005, FR-006, FR-007, FR-009): menyimpan transaksi penjualan.', '  - `id` (uuid, primary key)', '  - `cashier_id` (uuid, foreign key ke users)', '  - `total` (integer, check >= 0)', '  - `paid_amount` (integer)', '  - `change_amount` (integer)', '  - `status` (varchar 20: paid/void)', '  - `created_at` (timestamp)', '');
+  L.push('- **transaction_items** (FR-005, FR-006, FR-007, FR-009): item pada tiap transaksi.', '  - `id` (uuid, primary key)', '  - `transaction_id` (uuid, foreign key ke transactions)', '  - `product_id` (uuid, foreign key ke products)', '  - `quantity` (integer, check > 0)', '  - `price` (integer)', '');
+  L.push('- **debts** (FR-008): utang pelanggan.', '  - `id` (uuid, primary key)', '  - `customer_name` (varchar 150)', '  - `amount` (integer, check > 0)', '  - `remaining` (integer, check >= 0)', '  - `due_date` (date)', '  - `created_at` (timestamp)', '');
+  L.push('- **debt_payments** (FR-008): pelunasan utang.', '  - `id` (uuid, primary key)', '  - `debt_id` (uuid, foreign key ke debts)', '  - `amount` (integer, check > 0)', '  - `paid_at` (timestamp)', '');
+  L.push('- **audit_logs** (FR-001, FR-010): catatan audit aksi penting.', '  - `id` (uuid, primary key)', '  - `user_id` (uuid, foreign key ke users)', '  - `action` (varchar 80)', '  - `entity` (varchar 80)', '  - `entity_id` (uuid)', '  - `created_at` (timestamp)', '');
   L.push('ERD:', '', '```mermaid', 'erDiagram', '    users ||--o{ sessions : has', '    users ||--o{ transactions : creates', '    transactions ||--|{ transaction_items : contains', '    products ||--o{ transaction_items : sold_as', '    debts ||--o{ debt_payments : paid_by', '```', '');
   L.push('DDL PostgreSQL:', '', '```sql', 'CREATE TABLE users (', '  id UUID PRIMARY KEY,', '  name VARCHAR(120) NOT NULL,', '  email VARCHAR(255) UNIQUE NOT NULL,', '  password_hash VARCHAR(255) NOT NULL,', '  role VARCHAR(20) NOT NULL CHECK (role IN (\'owner\', \'kasir\')),', '  created_at TIMESTAMP NOT NULL DEFAULT NOW()', ');', '', 'CREATE TABLE sessions (', '  id UUID PRIMARY KEY,', '  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,', '  token_hash VARCHAR(255) UNIQUE NOT NULL,', '  expires_at TIMESTAMP NOT NULL', ');', '', 'CREATE TABLE products (', '  id UUID PRIMARY KEY,', '  name VARCHAR(150) UNIQUE NOT NULL,', '  price INTEGER NOT NULL CHECK (price >= 0),', '  stock INTEGER NOT NULL CHECK (stock >= 0),', '  low_stock_threshold INTEGER NOT NULL DEFAULT 5,', '  is_active BOOLEAN NOT NULL DEFAULT TRUE,', '  created_at TIMESTAMP NOT NULL DEFAULT NOW()', ');', '', 'CREATE TABLE transactions (', '  id UUID PRIMARY KEY,', '  cashier_id UUID NOT NULL REFERENCES users(id),', '  total INTEGER NOT NULL CHECK (total >= 0),', '  paid_amount INTEGER NOT NULL,', '  change_amount INTEGER NOT NULL,', '  status VARCHAR(20) NOT NULL DEFAULT \'paid\',', '  created_at TIMESTAMP NOT NULL DEFAULT NOW()', ');', '', 'CREATE TABLE transaction_items (', '  id UUID PRIMARY KEY,', '  transaction_id UUID NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,', '  product_id UUID NOT NULL REFERENCES products(id),', '  quantity INTEGER NOT NULL CHECK (quantity > 0),', '  price INTEGER NOT NULL', ');', '', 'CREATE TABLE debts (', '  id UUID PRIMARY KEY,', '  customer_name VARCHAR(150) NOT NULL,', '  amount INTEGER NOT NULL CHECK (amount > 0),', '  remaining INTEGER NOT NULL CHECK (remaining >= 0),', '  due_date DATE,', '  created_at TIMESTAMP NOT NULL DEFAULT NOW()', ');', '', 'CREATE TABLE debt_payments (', '  id UUID PRIMARY KEY,', '  debt_id UUID NOT NULL REFERENCES debts(id) ON DELETE CASCADE,', '  amount INTEGER NOT NULL CHECK (amount > 0),', '  paid_at TIMESTAMP NOT NULL DEFAULT NOW()', ');', '', 'CREATE TABLE audit_logs (', '  id UUID PRIMARY KEY,', '  user_id UUID REFERENCES users(id),', '  action VARCHAR(80) NOT NULL,', '  entity VARCHAR(80) NOT NULL,', '  entity_id UUID,', '  created_at TIMESTAMP NOT NULL DEFAULT NOW()', ');', '', 'CREATE INDEX idx_products_name ON products (name);', 'CREATE INDEX idx_transactions_created_at ON transactions (created_at);', 'CREATE INDEX idx_transaction_items_transaction ON transaction_items (transaction_id);', 'CREATE INDEX idx_debts_remaining ON debts (remaining);', '```', '');
 
@@ -115,25 +114,25 @@ function buildMockEnterprisePrd() {
   L.push('## 8. API Contract', '');
   L.push('Konvensi: base path `/api`, autentikasi memakai session cookie (HttpOnly, SameSite=Lax, Secure) atau Bearer token untuk klien API. Format error envelope:', '', '```json', '{"error":{"code":"VALIDATION_ERROR","message":"Data yang dikirim tidak valid.","details":[{"field":"price","message":"Harga tidak boleh negatif"}]}}', '```', '');
   L.push('Pagination memakai query `page` (default 1) dan `limit` (default 20, maks 100); sorting memakai `sort` (contoh `sort=-created_at`); filter pencarian memakai `q`.', '');
-  L.push('| Method & Path | Auth | Peran | Deskripsi | Success | Error |', '| --- | --- | --- | --- | --- | --- |');
+  L.push('| Method & Path | FR | Auth | Peran | Deskripsi | Success | Error |', '| --- | --- | --- | --- | --- | --- | --- |');
   const endpoints = [
-    ['POST /api/auth/register', 'Publik', '—', 'Registrasi pemilik pertama', '201', '409, 422'],
-    ['POST /api/auth/login', 'Publik', '—', 'Login email & kata sandi, set cookie sesi', '200', '401, 429'],
-    ['POST /api/auth/logout', 'Sesi', 'owner, kasir', 'Hapus sesi aktif', '200', '401'],
-    ['GET /api/products', 'Sesi', 'owner, kasir', 'Daftar produk dengan pencarian q, filter low_stock, pagination', '200', '401'],
-    ['POST /api/products', 'Sesi', 'owner', 'Tambah produk baru', '201', '409, 422'],
-    ['PATCH /api/products/{id}', 'Sesi', 'owner', 'Ubah produk', '200', '404, 422'],
-    ['POST /api/transactions', 'Sesi', 'owner, kasir', 'Buat transaksi, hitung total/kembalian, kurangi stok', '201', '409, 422'],
-    ['GET /api/transactions', 'Sesi', 'owner, kasir', 'Riwayat transaksi dengan pagination', '200', '401'],
-    ['GET /api/debts', 'Sesi', 'owner', 'Daftar utang pelanggan', '200', '401'],
-    ['POST /api/debts', 'Sesi', 'owner', 'Catat utang pelanggan baru', '201', '422'],
-    ['POST /api/debts/{id}/payments', 'Sesi', 'owner', 'Catat pelunasan utang', '201', '409, 422'],
-    ['GET /api/reports/sales', 'Sesi', 'owner', 'Laporan penjualan rentang tanggal', '200', '422'],
-    ['GET /api/users', 'Sesi', 'owner', 'Daftar akun pengguna', '200', '403'],
-    ['POST /api/users', 'Sesi', 'owner', 'Tambah akun kasir', '201', '409, 422'],
-    ['GET /api/health', 'Publik', '—', 'Health check', '200', '—'],
+    ['POST /api/auth/register', 'FR-001', 'Publik', '—', 'Registrasi pemilik pertama', '201', '409, 422'],
+    ['POST /api/auth/login', 'FR-001', 'Publik', '—', 'Login email & kata sandi, set cookie sesi', '200', '401, 429'],
+    ['POST /api/auth/logout', 'FR-001', 'Sesi', 'owner, kasir', 'Hapus sesi aktif', '200', '401'],
+    ['GET /api/products', 'FR-002, FR-003, FR-004', 'Sesi', 'owner, kasir', 'Daftar produk dengan pencarian q, filter low_stock, pagination', '200', '401'],
+    ['POST /api/products', 'FR-002', 'Sesi', 'owner', 'Tambah produk baru', '201', '409, 422'],
+    ['PATCH /api/products/{id}', 'FR-002', 'Sesi', 'owner', 'Ubah produk', '200', '404, 422'],
+    ['POST /api/transactions', 'FR-005, FR-006, FR-007', 'Sesi', 'owner, kasir', 'Buat transaksi, hitung total/kembalian, kurangi stok', '201', '409, 422'],
+    ['GET /api/transactions', 'FR-009', 'Sesi', 'owner, kasir', 'Riwayat transaksi dengan pagination', '200', '401'],
+    ['GET /api/debts', 'FR-008', 'Sesi', 'owner', 'Daftar utang pelanggan', '200', '401'],
+    ['POST /api/debts', 'FR-008', 'Sesi', 'owner', 'Catat utang pelanggan baru', '201', '422'],
+    ['POST /api/debts/{id}/payments', 'FR-008', 'Sesi', 'owner', 'Catat pelunasan utang', '201', '409, 422'],
+    ['GET /api/reports/sales', 'FR-009', 'Sesi', 'owner', 'Laporan penjualan rentang tanggal', '200', '422'],
+    ['GET /api/users', 'FR-010', 'Sesi', 'owner', 'Daftar akun pengguna', '200', '403'],
+    ['POST /api/users', 'FR-010', 'Sesi', 'owner', 'Tambah akun kasir', '201', '409, 422'],
+    ['GET /api/health', '—', 'Publik', '—', 'Health check', '200', '—'],
   ];
-  for (const e of endpoints) L.push(`| ${e[0]} | ${e[1]} | ${e[2]} | ${e[3]} | ${e[4]} | ${e[5]} |`);
+  for (const e of endpoints) L.push(`| ${e[0]} | ${e[1]} | ${e[2]} | ${e[3]} | ${e[4]} | ${e[5]} | ${e[6]} |`);
   L.push('', 'Contoh request POST /api/transactions:', '', '```json', '{"items":[{"product_id":"11111111-1111-4111-8111-111111111111","quantity":3}],"paid_amount":20000}', '```', '', 'Contoh response 201:', '', '```json', '{"data":{"id":"22222222-2222-4222-8222-222222222222","total":9500,"paid_amount":20000,"change_amount":10500,"status":"paid"}}', '```', '', 'Status code yang dipakai: 200, 201, 400, 401, 403, 404, 409, 422, 429, 500.', '');
 
   L.push('## 9. RBAC & State Machine', '', '### Matriks Peran & Izin', '', '| Aksi / Resource | owner | kasir |', '| --- | --- | --- |', '| Lihat daftar produk | Ya | Ya |', '| Tambah/ubah produk | Ya | Tidak |', '| Buat transaksi | Ya | Ya |', '| Lihat riwayat transaksi | Ya | Ya |', '| Kelola utang pelanggan | Ya | Tidak |', '| Lihat laporan penjualan | Ya | Tidak |', '| Kelola akun pengguna | Ya | Tidak |', '| Lihat audit log | Ya | Tidak |', '');
@@ -162,7 +161,7 @@ function buildMockEnterprisePrd() {
 
   L.push('## 15. Out of Scope, Asumsi, Glossary & Open Questions', '', '### Di Luar Cakupan', '', '- Integrasi payment gateway dan pembayaran non-tunai otomatis.', '- Aplikasi mobile native (Android/iOS).', '- Multi-cabang dan sinkronisasi offline.', '- Program loyalitas pelanggan dan promo diskon.', '');
   L.push('### Asumsi', '', '- Setiap warung memakai satu database dan satu akun pemilik.', '- Perangkat kasir memiliki browser modern dan koneksi internet stabil.', '- Zona waktu tunggal Asia/Jakarta untuk seluruh warung.', '');
-  L.push('### Glossary', '', '| Istilah | Definisi |', '| --- | --- |', '| Pemilik | Pengguna dengan peran owner yang mengelola seluruh data warung. |', '| Kasir | Pengguna dengan peran kasir yang hanya membuat transaksi dan melihat riwayat. |', '| Transaksi | Satu kejadian penjualan berisi satu atau lebih item. |', '| Utang | Kewajiban pembayaran pelanggan yang dicatat pemilik. |', '| Stok menipis | Kondisi stok produk di bawah ambang batas. |', '| Kembalian | Selisih nominal bayar dikurangi total transaksi. |', '| Void | Pembatalan transaksi yang mengembalikan stok. |', '');
+  L.push('### Glossary', '', '| Istilah | Definisi |', '| --- | --- |', '| Pemilik | Pengguna dengan peran owner yang mengelola seluruh data warung. |', '| Kasir | Pengguna dengan peran kasir yang hanya membuat transaksi dan melihat riwayat. |', '| Transaksi | Satu kejadian penjualan berisi satu atau lebih item. |', '| Utang | Kewajiban pembayaran pelanggan yang dicatat pemilik. |', '| Stok menipis | Kondisi stok produk di bawah ambang batas. |', '');
   L.push('### Open Questions', '', 'Tidak ada — semua pertanyaan sudah diputuskan.', '');
   return L.join('\n');
 }
@@ -265,6 +264,15 @@ const MOCK_CRITIC = {
   ],
 };
 
+const MOCK_CRITIC_ROUND2 = {
+  score: 88,
+  verdict: 'perlu_perbaikan',
+  summary: 'Isu major sudah diperbaiki; tersisa catatan minor pada demo script.',
+  issues: [
+    { section: '13. Testing & Definition of Done', severity: 'minor', problem: 'Langkah demo belum menyebut batas waktu laporan harian.', fix: 'Sebutkan zona Asia/Jakarta pada langkah demo laporan.' },
+  ],
+};
+
 const MOCK_CONTRACTS = {
   openapiYaml: `openapi: 3.1.0
 info:
@@ -276,6 +284,9 @@ tags:
   - name: Auth
   - name: Products
   - name: Transactions
+  - name: Debts
+  - name: Reports
+  - name: Users
 paths:
   /api/health:
     get:
@@ -283,6 +294,30 @@ paths:
       responses:
         '200':
           description: OK
+  /api/auth/register:
+    post:
+      summary: Registrasi pemilik pertama
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+      responses:
+        '201':
+          description: Akun pemilik dibuat
+        '409':
+          description: Email sudah terdaftar
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Validasi gagal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/auth/login:
     post:
       summary: Login pengguna
@@ -305,21 +340,92 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '429':
+          description: Terlalu banyak percobaan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/auth/logout:
+    post:
+      summary: Logout pengguna
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Sesi dihapus
+        '401':
+          description: Belum login
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
   /api/products:
     get:
       summary: Daftar produk
+      security:
+        - cookieAuth: []
       parameters:
         - { name: q, in: query, schema: { type: string } }
+        - { name: low_stock, in: query, schema: { type: boolean } }
         - { name: page, in: query, schema: { type: integer } }
         - { name: limit, in: query, schema: { type: integer } }
       responses:
         '200':
           description: Daftar produk
+        '401':
+          description: Belum login
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
     post:
       summary: Tambah produk
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductInput'
       responses:
         '201':
           description: Produk dibuat
+        '409':
+          description: Nama produk sudah ada
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Validasi gagal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/products/{id}:
+    patch:
+      summary: Ubah produk
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProductInput'
+      responses:
+        '200':
+          description: Produk diperbarui
+        '404':
+          description: Produk tidak ditemukan
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '422':
           description: Validasi gagal
           content:
@@ -327,8 +433,32 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
   /api/transactions:
+    get:
+      summary: Riwayat transaksi
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: page, in: query, schema: { type: integer } }
+        - { name: limit, in: query, schema: { type: integer } }
+      responses:
+        '200':
+          description: Daftar transaksi
+        '401':
+          description: Belum login
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
     post:
       summary: Buat transaksi
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TransactionInput'
       responses:
         '201':
           description: Transaksi dibuat
@@ -338,23 +468,195 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Validasi gagal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/debts:
+    get:
+      summary: Daftar utang pelanggan
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Daftar utang
+        '401':
+          description: Belum login
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      summary: Catat utang pelanggan baru
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DebtInput'
+      responses:
+        '201':
+          description: Utang dicatat
+        '422':
+          description: Validasi gagal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/debts/{id}/payments:
+    post:
+      summary: Catat pelunasan utang
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [amount]
+              properties:
+                amount: { type: integer }
+      responses:
+        '201':
+          description: Pelunasan dicatat
+        '409':
+          description: Utang sudah lunas
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Validasi gagal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/reports/sales:
+    get:
+      summary: Laporan penjualan rentang tanggal
+      security:
+        - cookieAuth: []
+      parameters:
+        - { name: from, in: query, required: true, schema: { type: string, format: date } }
+        - { name: to, in: query, required: true, schema: { type: string, format: date } }
+      responses:
+        '200':
+          description: Ringkasan penjualan
+        '422':
+          description: Rentang tanggal tidak valid
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /api/users:
+    get:
+      summary: Daftar akun pengguna
+      security:
+        - cookieAuth: []
+      responses:
+        '200':
+          description: Daftar pengguna
+        '403':
+          description: Hanya pemilik
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+    post:
+      summary: Tambah akun kasir
+      security:
+        - cookieAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateUserRequest'
+      responses:
+        '201':
+          description: Akun dibuat
+        '409':
+          description: Email sudah terdaftar
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Validasi gagal
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
 components:
   securitySchemes:
-    bearerAuth:
-      type: http
-      scheme: bearer
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: session
   schemas:
     ErrorEnvelope:
       type: object
+      required: [error]
       properties:
         error:
           type: object
+          required: [code, message]
           properties:
             code: { type: string }
             message: { type: string }
             details:
               type: array
               items: { type: object }
+    RegisterRequest:
+      type: object
+      required: [name, email, password]
+      properties:
+        name: { type: string }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 10 }
+    CreateUserRequest:
+      type: object
+      required: [name, email, password, role]
+      properties:
+        name: { type: string }
+        email: { type: string, format: email }
+        password: { type: string, minLength: 10 }
+        role: { type: string, enum: [owner, kasir] }
+    ProductInput:
+      type: object
+      required: [name, price, stock]
+      properties:
+        name: { type: string }
+        price: { type: integer, minimum: 0 }
+        stock: { type: integer, minimum: 0 }
+        low_stock_threshold: { type: integer, minimum: 0 }
+    TransactionInput:
+      type: object
+      required: [items, paid_amount]
+      properties:
+        items:
+          type: array
+          items:
+            type: object
+            required: [product_id, quantity]
+            properties:
+              product_id: { type: string, format: uuid }
+              quantity: { type: integer, minimum: 1 }
+        paid_amount: { type: integer, minimum: 0 }
+    DebtInput:
+      type: object
+      required: [customer_name, amount]
+      properties:
+        customer_name: { type: string }
+        amount: { type: integer, minimum: 1 }
+        due_date: { type: string, format: date }
 `,
   schemaSql: `CREATE TABLE users (
   id UUID PRIMARY KEY,
@@ -365,12 +667,20 @@ components:
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE sessions (
+  id UUID PRIMARY KEY,
+  user_id UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  token_hash VARCHAR(255) UNIQUE NOT NULL,
+  expires_at TIMESTAMP NOT NULL
+);
+
 CREATE TABLE products (
   id UUID PRIMARY KEY,
   name VARCHAR(150) UNIQUE NOT NULL,
   price INTEGER NOT NULL CHECK (price >= 0),
   stock INTEGER NOT NULL CHECK (stock >= 0),
   low_stock_threshold INTEGER NOT NULL DEFAULT 5,
+  is_active BOOLEAN NOT NULL DEFAULT TRUE,
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
@@ -384,22 +694,169 @@ CREATE TABLE transactions (
   created_at TIMESTAMP NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE transaction_items (
+  id UUID PRIMARY KEY,
+  transaction_id UUID NOT NULL REFERENCES transactions(id) ON DELETE CASCADE,
+  product_id UUID NOT NULL REFERENCES products(id),
+  quantity INTEGER NOT NULL CHECK (quantity > 0),
+  price INTEGER NOT NULL
+);
+
+CREATE TABLE debts (
+  id UUID PRIMARY KEY,
+  customer_name VARCHAR(150) NOT NULL,
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  remaining INTEGER NOT NULL CHECK (remaining >= 0),
+  due_date DATE,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE debt_payments (
+  id UUID PRIMARY KEY,
+  debt_id UUID NOT NULL REFERENCES debts(id) ON DELETE CASCADE,
+  amount INTEGER NOT NULL CHECK (amount > 0),
+  paid_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE audit_logs (
+  id UUID PRIMARY KEY,
+  user_id UUID REFERENCES users(id),
+  action VARCHAR(80) NOT NULL,
+  entity VARCHAR(80) NOT NULL,
+  entity_id UUID,
+  created_at TIMESTAMP NOT NULL DEFAULT NOW()
+);
+
 CREATE INDEX idx_products_name ON products (name);
+CREATE INDEX idx_transactions_created_at ON transactions (created_at);
+CREATE INDEX idx_transaction_items_transaction ON transaction_items (transaction_id);
+CREATE INDEX idx_debts_remaining ON debts (remaining);
+CREATE INDEX idx_sessions_user ON sessions (user_id);
 `,
 };
+
+const MOCK_TESTS = [
+  {
+    path: 'tests/e2e/cashier-flow.spec.ts',
+    content: `import { test, expect } from '@playwright/test';
+
+const BASE = process.env.E2E_BASE_URL || 'http://localhost:3000';
+
+test.describe('Alur kasir (FR-001, FR-005, FR-006, FR-007)', () => {
+  test('FR-001: kasir dapat login dengan akun demo', async ({ page }) => {
+    await page.goto(BASE + '/login');
+    await page.getByLabel('Email').fill('kasir@warung.id');
+    await page.getByLabel('Kata sandi').fill('Kasir12345!');
+    await page.getByRole('button', { name: 'Masuk' }).click();
+    await expect(page).toHaveURL(/\\/cashier/);
+  });
+
+  test('FR-005, FR-006, FR-007: transaksi tunai menghitung kembalian dan mengurangi stok', async ({ page }) => {
+    await page.goto(BASE + '/login');
+    await page.getByLabel('Email').fill('kasir@warung.id');
+    await page.getByLabel('Kata sandi').fill('Kasir12345!');
+    await page.getByRole('button', { name: 'Masuk' }).click();
+    await expect(page).toHaveURL(/\\/cashier/);
+    await page.getByPlaceholder('Cari produk').fill('Indomie');
+    await page.getByRole('button', { name: /Indomie/ }).click();
+    await page.getByLabel('Nominal bayar').fill('20000');
+    await page.getByRole('button', { name: 'Simpan transaksi' }).click();
+    await expect(page.getByText(/Transaksi berhasil disimpan/)).toBeVisible();
+  });
+});
+`,
+  },
+  {
+    path: 'tests/e2e/auth-rbac.spec.ts',
+    content: `import { test, expect } from '@playwright/test';
+
+const BASE = process.env.E2E_BASE_URL || 'http://localhost:3000';
+
+test.describe('Autentikasi & RBAC (FR-001, FR-010)', () => {
+  test('FR-001: login dengan kata sandi salah ditolak', async ({ page }) => {
+    await page.goto(BASE + '/login');
+    await page.getByLabel('Email').fill('owner@warung.id');
+    await page.getByLabel('Kata sandi').fill('salah-total-123');
+    await page.getByRole('button', { name: 'Masuk' }).click();
+    await expect(page.getByText(/tidak valid|salah/i)).toBeVisible();
+    await expect(page).toHaveURL(/\\/login/);
+  });
+
+  test('FR-010: kasir ditolak saat membuka halaman laporan pemilik', async ({ page }) => {
+    await page.goto(BASE + '/login');
+    await page.getByLabel('Email').fill('kasir@warung.id');
+    await page.getByLabel('Kata sandi').fill('Kasir12345!');
+    await page.getByRole('button', { name: 'Masuk' }).click();
+    await expect(page).toHaveURL(/\\/cashier/);
+    await page.goto(BASE + '/reports');
+    await expect(page.getByText(/akses ditolak|403/i)).toBeVisible();
+  });
+});
+`,
+  },
+  {
+    path: 'tests/api/transactions.test.ts',
+    content: `import { describe, it, expect } from 'vitest';
+
+const API = process.env.API_BASE_URL || 'http://localhost:3000/api';
+
+describe('POST /api/transactions (FR-005, FR-006, FR-007)', () => {
+  it('FR-006: menolak nominal bayar kurang dari total dengan 422 VALIDATION_ERROR', async () => {
+    const login = await fetch(API + '/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ email: 'kasir@warung.id', password: 'Kasir12345!' }),
+    });
+    expect(login.status).toBe(200);
+    const cookie = login.headers.get('set-cookie') || '';
+    const res = await fetch(API + '/transactions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Cookie: cookie },
+      body: JSON.stringify({ items: [{ product_id: '11111111-1111-4111-8111-111111111111', quantity: 3 }], paid_amount: 1 }),
+    });
+    expect(res.status).toBe(422);
+    const body = await res.json();
+    expect(body.error).toMatchObject({ code: 'VALIDATION_ERROR' });
+    expect(typeof body.error.message).toBe('string');
+  });
+});
+`,
+  },
+  {
+    path: 'tests/unit/debt.test.ts',
+    content: `import { describe, it, expect } from 'vitest';
+
+// FR-008 / BR-004: sisa utang = jumlah_utang - total pelunasan.
+function remainingDebt(amount: number, payments: number[]): number {
+  return amount - payments.reduce((sum, p) => sum + p, 0);
+}
+
+describe('Perhitungan sisa utang (FR-008, BR-004)', () => {
+  it('utang Rp 50.000 dibayar Rp 20.000 bersisa Rp 30.000', () => {
+    expect(remainingDebt(50000, [20000])).toBe(30000);
+  });
+
+  it('pelunasan penuh menghasilkan sisa 0', () => {
+    expect(remainingDebt(50000, [20000, 30000])).toBe(0);
+  });
+});
+`,
+  },
+];
 
 function buildReply(system, user) {
   if (/Buat judul pendek/i.test(system)) return 'Aplikasi Kasir Warung';
   if (/pertanyaan klarifikasi paling penting/i.test(system)) return JSON.stringify({ questions: MOCK_QUESTIONS });
-  if (/principal engineer & product reviewer/i.test(system)) return JSON.stringify(MOCK_CRITIC);
+  if (/principal engineer & product reviewer/i.test(system)) return JSON.stringify(/PUTARAN REVIEWER: 2/.test(user) ? MOCK_CRITIC_ROUND2 : MOCK_CRITIC);
   if (/Perbaiki PRD berikut berdasarkan catatan reviewer/i.test(system)) {
-    const start = user.indexOf('PRD SAAT INI:\n');
-    const end = user.indexOf('\n\nCATATAN REVIEWER:\n');
-    const prd = start !== -1 && end !== -1 ? user.slice(start + 'PRD SAAT INI:\n'.length, end) : MOCK_PRD;
+    const m = user.match(/PRD SAAT INI(?: \(\d+ karakter\))?:\n([\s\S]*?)\n\nCATATAN REVIEWER:\n/);
+    const prd = m ? m[1] : MOCK_PRD;
+    const round2 = prd.includes('perbaikan otomatis berdasarkan review');
     const lines = prd.split('\n');
-    lines.splice(1, 0, '', '> Catatan revisi: perbaikan otomatis berdasarkan review');
+    lines.splice(1, 0, '', round2 ? '> Catatan revisi: perbaikan putaran 2' : '> Catatan revisi: perbaikan otomatis berdasarkan review');
     return lines.join('\n');
   }
+  if (/QA automation engineer senior/i.test(system)) return JSON.stringify({ files: MOCK_TESTS });
   if (/API & database engineer senior/i.test(system)) return JSON.stringify(MOCK_CONTRACTS);
   if (/editor PRD senior/i.test(system)) {
     const start = user.indexOf('PRD SAAT INI:\n');
@@ -532,6 +989,12 @@ const server = http.createServer(async (req, res) => {
   sendJson(res, 404, { error: { message: 'Not found (mock).' } });
 });
 
-server.listen(PORT, '127.0.0.1', () => {
-  console.log(`Mock LLM berjalan di http://127.0.0.1:${PORT}/v1`);
-});
+export { MOCK_PRD, MOCK_CONTRACTS, MOCK_TESTS, MOCK_FEATURES, MOCK_TASKS, MOCK_ROADMAP, buildMockEnterprisePrd };
+
+// Hanya jalankan server bila dieksekusi langsung (bukan di-import untuk unit test).
+const isMain = process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+if (isMain) {
+  server.listen(PORT, '127.0.0.1', () => {
+    console.log(`Mock LLM berjalan di http://127.0.0.1:${PORT}/v1`);
+  });
+}
