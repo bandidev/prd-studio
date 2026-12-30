@@ -22,11 +22,16 @@
       tasks: false,
       savingDoc: false,
     },
-    stream: null, // { kind: 'generate' | 'revise', text, controller }
+    stream: null, // { kind, text, phase, phaseLabel, critic, controller }
     editor: { version: null, content: '', loadedContent: '', mode: 'write' },
     answers: {},
     reviseText: '',
     autoQuestions: false,
+    readiness: null,
+    showReadiness: false,
+    handoffFiles: null,
+    approvalBusy: false,
+    contractsBusy: false,
     settings: null,
     settingsUi: { models: [], modelsLoading: false, modelsError: null, testing: false, testResult: null, saving: false },
   };
@@ -195,7 +200,7 @@
     return res.json();
   }
 
-  async function streamPost(path, body, { onDelta, signal } = {}) {
+  async function streamPost(path, body, { onDelta, onEvent, signal } = {}) {
     let res;
     try {
       res = await fetch(path, {
@@ -236,6 +241,7 @@
       if (event === 'delta' && data.text) { if (onDelta) onDelta(data.text); }
       else if (event === 'done') final = data;
       else if (event === 'error') streamErr = data.message || 'Terjadi kesalahan.';
+      else if (onEvent) onEvent(event, data);
     };
 
     while (true) {
@@ -730,6 +736,9 @@
     state.loading.project = true;
     state.stream = null;
     state.reviseText = '';
+    state.readiness = null;
+    state.showReadiness = false;
+    state.handoffFiles = null;
     render();
     try {
       const data = await api(`/api/projects/${id}`);
@@ -738,7 +747,7 @@
       for (const key of ['backend', 'database', 'frontend', 'deployment']) if (!p.techStack[key]) p.techStack[key] = 'ai-pilih';
       state.project = p;
       const hasPrd = (p.documents || []).length > 0;
-      state.step = Math.min(7, Math.max(1, Number(p.step) || 1));
+      state.step = Math.min(8, Math.max(1, Number(p.step) || 1));
       if (state.step >= 5 && !hasPrd) state.step = 4;
       syncAnswersFromProject();
       resetEditorFromProject();
@@ -749,6 +758,7 @@
       state.loading.project = false;
     }
     render();
+    if (state.project && (state.step === 4 || state.step === 8)) refreshReadiness();
     if (state.project && state.autoQuestions) {
       state.autoQuestions = false;
       if (!((state.project.questionAnswers && state.project.questionAnswers.questions) || []).length) {
@@ -786,6 +796,21 @@
     api(`/api/projects/${p.id}`, { method: 'PATCH', body: { step: n } }).catch(() => {});
     render();
     window.scrollTo({ top: 0, behavior: 'smooth' });
+    if (n === 4 || n === 8) refreshReadiness();
+  }
+
+  async function refreshReadiness() {
+    const p = state.project;
+    if (!p) return;
+    const hasFeatures = (p.features || []).some((f) => f.kind === 'feature');
+    const stage = (state.step === 8 || hasFeatures) ? 'full' : 'prd';
+    try {
+      const data = await api(`/api/projects/${p.id}/readiness?stage=${stage}`);
+      if (state.project && state.project.id === p.id) {
+        state.readiness = data.readiness;
+        if (state.route.name === 'project' && (state.step === 4 || state.step === 8) && !state.stream) render();
+      }
+    } catch { /* abaikan; readiness dihitung ulang saat dibutuhkan */ }
   }
 
   function renderProject(app) {
@@ -804,6 +829,7 @@
     else if (state.step === 5) stepWrap.append(renderStepFeatures(p));
     else if (state.step === 6) stepWrap.append(renderStepRoadmap(p));
     else if (state.step === 7) stepWrap.append(renderStepTasks(p));
+    else if (state.step === 8) stepWrap.append(renderStepHandoff(p));
     wrap.append(stepWrap);
     app.append(wrap);
   }
@@ -831,6 +857,7 @@
       el('div', { class: 'chips' },
         p.status === 'completed' ? badge('PRD selesai', 'green') : badge('Draft', 'yellow'),
         docs.length ? chip(`PRD v${docs[docs.length - 1].version}`, 'green') : null,
+        state.readiness ? chip(`Kesiapan ${state.readiness.score}/100`, state.readiness.ready ? 'green' : 'orange') : null,
         chip(`${features.length} fitur`),
         chip(`${tasks.length} task`),
         el('span', { class: 'faint small', style: 'margin-left:4px' }, `Diperbarui ${formatDate(p.updatedAt, true)}`)
@@ -839,7 +866,10 @@
   }
 
   function stepper(p) {
-    const hasPrd = (p.documents || []).length > 0;
+    const docs = p.documents || [];
+    const hasPrd = docs.length > 0;
+    const latestVersion = hasPrd ? docs[docs.length - 1].version : null;
+    const approvedLatest = !!(p.approval && latestVersion && Number(p.approval.version) === Number(latestVersion));
     const steps = [
       { n: 1, label: 'Ide', done: !!(p.idea && (p.questionAnswers && (p.questionAnswers.questions || []).length)) },
       { n: 2, label: 'Pertanyaan', done: ((p.questionAnswers && p.questionAnswers.questions) || []).length > 0 },
@@ -848,6 +878,7 @@
       { n: 5, label: 'Fitur', done: (p.features || []).length > 0 },
       { n: 6, label: 'Roadmap', done: !!p.roadmap },
       { n: 7, label: 'Task', done: (p.tasks || []).length > 0 },
+      { n: 8, label: 'Handoff', done: approvedLatest },
     ];
     const nav = el('nav', { class: 'stepper', 'aria-label': 'Langkah pembuatan PRD' });
     for (const s of steps) {
@@ -1070,6 +1101,10 @@
     notesTa.value = (p.extras || []).join('\n');
     notesTa.addEventListener('input', () => { p.extras = notesTa.value.trim() ? [notesTa.value.trim()] : []; });
 
+    const strictCb = el('input', { type: 'checkbox', id: 'strict-mode' });
+    strictCb.checked = p.strictMode !== false;
+    strictCb.addEventListener('change', () => { p.strictMode = strictCb.checked; });
+
     const hasPrd = (p.documents || []).length > 0;
     return el('section', { class: 'card step-card' },
       el('div', { class: 'step-head' },
@@ -1083,6 +1118,13 @@
         el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Budget'), budgetSel)
       ),
       el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Catatan tambahan'), notesTa),
+      el('label', { class: 'strict-toggle' },
+        strictCb,
+        el('span', {},
+          el('strong', {}, 'Mode ketat Execution-Ready (disarankan)'),
+          el('span', { class: 'faint small' }, 'Draft PRD 15 bagian → reviewer menilai dengan rubrik → revisi otomatis → validator menghitung skor kesiapan. Lebih lama & lebih banyak token, hasil lebih lengkap.')
+        )
+      ),
       el('div', { class: 'actions-row' },
         el('button', { class: 'btn', type: 'button', onclick: () => saveStepTech(false) }, 'Simpan'),
         el('button', { class: 'btn primary', type: 'button', onclick: () => onGeneratePrdClick() }, svgIcon('sparkles', 15), hasPrd ? 'Simpan & buat versi baru PRD' : 'Simpan & buat PRD')
@@ -1096,6 +1138,7 @@
     try {
       const data = await api(`/api/projects/${p.id}`, { method: 'PATCH', body: {
         techStack: p.techStack, experience: p.experience || '', budget: p.budget || '', extras: p.extras || [],
+        strictMode: p.strictMode !== false,
       } });
       state.project = data.project;
       if (!next) { toast('Preferensi disimpan.', 'success'); return true; }
@@ -1132,12 +1175,19 @@
     if (!p || state.stream) return;
     if (!configReady()) { toast('Atur LLM dulu di Pengaturan LLM.', 'error'); location.hash = '#/settings'; return; }
     const controller = new AbortController();
-    state.stream = { kind, text: '', controller };
+    state.stream = {
+      kind,
+      text: '',
+      phase: kind === 'revise' ? 'revise' : 'draft',
+      phaseLabel: kind === 'revise' ? 'AI sedang merevisi PRD…' : (p.strictMode !== false ? 'Menulis draft PRD (15 bagian)…' : 'Menulis PRD (15 bagian)…'),
+      critic: null,
+      controller,
+    };
     state.step = 4;
     render();
     try {
       const path = `/api/projects/${p.id}/${kind === 'revise' ? 'revise' : 'prd'}`;
-      const body = kind === 'revise' ? { instruction } : {};
+      const body = kind === 'revise' ? { instruction } : { strict: p.strictMode !== false };
       const result = await streamPost(path, body, {
         signal: controller.signal,
         onDelta: (text) => {
@@ -1148,6 +1198,18 @@
           const cnt = document.getElementById('stream-count');
           if (cnt) cnt.textContent = `${state.stream.text.length.toLocaleString('id-ID')} karakter`;
         },
+        onEvent: (event, data) => {
+          if (!state.stream) return;
+          if (event === 'phase') {
+            state.stream.phase = data.phase;
+            state.stream.phaseLabel = data.label || state.stream.phaseLabel;
+            if (data.phase === 'revise' && state.stream.kind !== 'revise') state.stream.text = '';
+            updateStreamDom();
+          } else if (event === 'critic') {
+            state.stream.critic = data;
+            updateStreamDom();
+          }
+        },
       });
       state.stream = null;
       const data = await api(`/api/projects/${p.id}`);
@@ -1155,6 +1217,7 @@
       resetEditorFromProject();
       render();
       toast(kind === 'revise' ? `PRD direvisi dan disimpan sebagai versi ${result.version}.` : `PRD selesai dan disimpan sebagai versi ${result.version}.`, 'success');
+      refreshReadiness();
     } catch (e) {
       const aborted = e && e.name === 'AbortError';
       state.stream = null;
@@ -1164,23 +1227,102 @@
     }
   }
 
+  function updateStreamDom() {
+    const s = state.stream;
+    if (!s) return;
+    const title = document.getElementById('stream-title-text');
+    if (title) title.textContent = s.phaseLabel || 'AI sedang menulis PRD…';
+    const pre = document.getElementById('stream-pre');
+    if (pre) {
+      pre.textContent = s.text || (s.phase === 'critic' ? 'Reviewer sedang menilai draft dengan rubrik kesiapan…' : 'Menunggu respons LLM…');
+      pre.scrollTop = pre.scrollHeight;
+    }
+    const cnt = document.getElementById('stream-count');
+    if (cnt) cnt.textContent = `${s.text.length.toLocaleString('id-ID')} karakter`;
+    const criticEl = document.getElementById('stream-critic');
+    if (criticEl) {
+      if (s.critic) {
+        criticEl.textContent = `Reviewer: skor ${s.critic.score ?? '-'} · ${(s.critic.issues || []).length} isu${s.critic.summary ? ` — ${s.critic.summary}` : ''}`;
+        criticEl.classList.remove('hidden');
+      } else {
+        criticEl.classList.add('hidden');
+      }
+    }
+  }
+
   function renderStreamPanel() {
     const s = state.stream;
-    const isRevise = s.kind === 'revise';
-    const pre = el('pre', { class: 'stream-pre', id: 'stream-pre', text: s.text || 'Menunggu respons LLM…' });
+    const pre = el('pre', { class: 'stream-pre', id: 'stream-pre', text: s.text || (s.phase === 'critic' ? 'Reviewer sedang menilai draft…' : 'Menunggu respons LLM…') });
     const panel = el('section', { class: 'stream-panel' },
       el('div', { class: 'stream-top' },
-        el('div', { class: 'stream-title' }, spinner(), isRevise ? 'AI sedang merevisi PRD…' : 'AI sedang menulis PRD…'),
+        el('div', { class: 'stream-title' }, spinner(), el('span', { id: 'stream-title-text' }, s.phaseLabel || 'AI sedang menulis PRD…')),
         el('div', { class: 'toolbar-group' },
           el('span', { class: 'faint small', id: 'stream-count' }, `${s.text.length.toLocaleString('id-ID')} karakter`),
           el('button', { class: 'btn ghost sm', type: 'button', onclick: () => { if (state.stream && state.stream.controller) state.stream.controller.abort(); } }, 'Hentikan')
         )
       ),
-      el('p', { class: 'muted small', style: 'margin:0 0 10px' }, 'Teks muncul bertahap dari LLM milikmu. Versi baru disimpan otomatis setelah selesai — jangan tutup halaman ini.'),
+      el('p', { class: 'muted small', style: 'margin:0 0 8px' }, s.kind === 'revise'
+        ? 'Teks muncul bertahap dari LLM milikmu. Versi baru disimpan otomatis setelah selesai — jangan tutup halaman ini.'
+        : (state.project && state.project.strictMode !== false
+          ? 'Mode ketat: draft → reviewer menilai dengan rubrik → revisi otomatis → validator. Versi final disimpan setelah selesai — jangan tutup halaman ini.'
+          : 'Teks muncul bertahap dari LLM milikmu. Versi baru disimpan otomatis setelah selesai — jangan tutup halaman ini.')),
+      el('p', { class: 'stream-critic hidden', id: 'stream-critic' }),
       pre
     );
-    requestAnimationFrame(() => { const p = document.getElementById('stream-pre'); if (p) p.scrollTop = p.scrollHeight; });
+    requestAnimationFrame(() => updateStreamDom());
     return panel;
+  }
+
+  function readinessPanel() {
+    const r = state.readiness;
+    if (!r) {
+      return el('div', { class: 'readiness-card' },
+        el('div', { class: 'readiness-head' },
+          el('div', { class: 'readiness-title' }, spinner(true), el('strong', {}, 'Menghitung kesiapan PRD…'))
+        )
+      );
+    }
+    const cls = r.ready ? 'ok' : (r.score >= 70 ? 'warn' : 'bad');
+    const head = el('div', { class: 'readiness-head' },
+      el('div', { class: 'readiness-title' },
+        el('span', { class: `readiness-score ${cls}` }, String(r.score)),
+        el('div', {},
+          el('strong', {}, 'Kesiapan PRD'),
+          el('span', { class: 'faint small', style: 'display:block' }, `Ambang siap: skor ≥ ${r.threshold} & 0 blocker · ${r.stage === 'prd' ? 'tahap PRD' : 'termasuk fitur & task'}`)
+        ),
+        r.ready ? badge('SIAP', 'green') : badge('BELUM SIAP', 'red')
+      ),
+      el('button', { class: 'btn ghost sm', type: 'button', onclick: () => { state.showReadiness = !state.showReadiness; render(); } }, state.showReadiness ? 'Sembunyikan detail' : 'Lihat detail')
+    );
+    const bar = el('div', { class: 'readiness-bar' }, el('div', { class: `readiness-bar-fill ${cls}`, style: `width:${Math.max(2, Math.min(100, r.score))}%` }));
+    const wrap = el('div', { class: 'readiness-card' }, head, bar);
+    if (r.blockers.length) {
+      wrap.append(el('div', { class: 'readiness-blockers' },
+        el('strong', {}, `Blocker (${r.blockers.length})`),
+        el('ul', {}, ...r.blockers.slice(0, state.showReadiness ? 20 : 4).map((b) => el('li', {}, b))),
+        (!state.showReadiness && r.blockers.length > 4) ? el('span', { class: 'faint small' }, `+${r.blockers.length - 4} lainnya`) : null
+      ));
+    }
+    if (r.warnings.length && state.showReadiness) {
+      wrap.append(el('div', { class: 'readiness-warnings' },
+        el('strong', {}, `Peringatan (${r.warnings.length})`),
+        el('ul', {}, ...r.warnings.map((w) => el('li', {}, w)))
+      ));
+    }
+    if (state.showReadiness) {
+      const cats = el('div', { class: 'readiness-cats' });
+      for (const cat of r.categories) {
+        cats.append(el('details', { class: 'readiness-cat' },
+          el('summary', {},
+            el('span', { class: 'rc-label' }, cat.label),
+            el('span', { class: `rc-score ${cat.score === cat.weight ? 'ok' : (cat.score >= cat.weight * 0.6 ? 'warn' : 'bad')}` }, `${cat.score}/${cat.weight}`)
+          ),
+          el('ul', { class: 'rc-checks' }, ...cat.checks.map((c) => el('li', { class: c.ok ? 'ok' : (c.blocker ? 'bad' : 'warn') }, `${c.ok ? '✅' : (c.blocker ? '⛔' : '⚠️')} ${c.label}${c.detail ? ` — ${c.detail}` : ''}`)))
+        ));
+      }
+      wrap.append(cats);
+    }
+    return wrap;
   }
 
   function renderStepPrd(p) {
@@ -1191,7 +1333,7 @@
         el('div', { class: 'step-head' },
           el('span', { class: 'step-kicker' }, 'Langkah 4'),
           el('h2', {}, 'PRD'),
-          el('p', { class: 'muted' }, 'PRD belum dibuat. AI akan menulis PRD lengkap 7 bagian (Overview, Requirements, Core Features, User Flow, Architecture, Database Schema, Tech Stack) dari ide, jawaban, dan tech stack di langkah sebelumnya.')
+          el('p', { class: 'muted' }, 'PRD belum dibuat. AI akan menulis PRD Execution-Ready 15 bagian (Overview, Requirements, Core Features, User Flow, Architecture, Database Schema, Tech Stack, API Contract, RBAC & State Machine, NFR & Operasional, Security, UI/UX, Testing & DoD, Data Awal & Analytics, Out of Scope/Glossary) dari ide, jawaban, dan tech stack di langkah sebelumnya.')
         ),
         el('div', { class: 'empty-block' },
           el('p', {}, 'Pastikan langkah 1–3 sudah terisi. Kamu bisa kembali ke langkah sebelumnya kapan saja lewat stepper di atas.'),
@@ -1207,7 +1349,8 @@
 
     const versionSel = el('select', { class: 'input input-sm', 'aria-label': 'Pilih versi PRD', onchange: (e) => selectVersion(e.target.value) });
     for (const d of [...docs].reverse()) {
-      versionSel.append(el('option', { value: String(d.version) }, `Versi ${d.version}${d.version === latest.version ? ' (terbaru)' : ''} · ${formatDate(d.createdAt, true)}`));
+      const note = d.note ? ` · ${String(d.note).slice(0, 42)}` : '';
+      versionSel.append(el('option', { value: String(d.version) }, `Versi ${d.version}${d.version === latest.version ? ' (terbaru)' : ''}${note} · ${formatDate(d.createdAt, true)}`));
     }
     versionSel.value = String(current.version);
 
@@ -1222,7 +1365,7 @@
     );
 
     const toolbar2 = el('div', { class: 'toolbar-row' },
-      el('span', { class: 'faint small' }, `Versi ${current.version} dari ${docs.length} · ${formatDate(current.createdAt, true)}`),
+      el('span', { class: 'faint small' }, `Versi ${current.version} dari ${docs.length}${current.note ? ` · ${current.note}` : ''} · ${formatDate(current.createdAt, true)}`),
       el('div', { class: 'toolbar-group' },
         el('button', { class: 'btn ghost sm', type: 'button', onclick: () => exportPrdMd(p) }, svgIcon('download', 14), 'Unduh .md'),
         el('button', { class: 'btn ghost sm', type: 'button', onclick: () => copyPrd(p) }, svgIcon('copy', 14), 'Salin'),
@@ -1280,6 +1423,7 @@
       toolbar1,
       toolbar2,
       banner,
+      readinessPanel(),
       editorArea,
       el('div', { class: 'editor-meta' },
         el('span', { id: 'editor-count' }, `${ed.content.trim().length.toLocaleString('id-ID')} karakter`),
@@ -1329,6 +1473,7 @@
       resetEditorFromProject();
       render();
       toast(`PRD tersimpan sebagai versi ${data.version}.`, 'success');
+      refreshReadiness();
     } catch (e) {
       toast(e.message || 'Gagal menyimpan PRD.', 'error');
     } finally {
@@ -1510,6 +1655,7 @@
     const badges = [];
     if (f.kind && f.kind !== 'feature') badges.push(badge(kindLabel(f.kind), f.kind === 'prototype' ? 'blue' : f.kind === 'implementation' ? 'orange' : 'green'));
     if (opts.showPhase && typeof f.phase === 'number') badges.push(badge(`Fase ${f.phase}`, 'gray'));
+    for (const id of (f.requirementIds || [])) badges.push(badge(id, 'blue'));
     const body = el('div', { class: 'feature-card' },
       el('div', { class: 'feature-head' },
         el('h4', { class: 'feature-name', text: f.name || 'Tanpa nama' }),
@@ -1517,10 +1663,20 @@
       ),
       f.summary ? el('p', { class: 'feature-summary', text: f.summary }) : null
     );
-    if (f.spec) {
-      const bodyEl = el('div', { class: 'spec-body md' });
-      renderMarkdown(bodyEl, f.spec);
-      body.append(el('details', { class: 'spec' }, el('summary', {}, 'Lihat spesifikasi'), bodyEl));
+    if (f.spec || f.acceptanceCriteria) {
+      const bodyEl = el('div', { class: 'spec-body' });
+      if (f.spec) {
+        const md = el('div', { class: 'md' });
+        renderMarkdown(md, f.spec);
+        bodyEl.append(md);
+      }
+      if (f.acceptanceCriteria) {
+        bodyEl.append(el('div', { class: 'ac-title' }, 'Acceptance Criteria (Gherkin)'));
+        const ac = el('div', { class: 'ac-body md' });
+        renderMarkdown(ac, f.acceptanceCriteria);
+        bodyEl.append(ac);
+      }
+      body.append(el('details', { class: 'spec' }, el('summary', {}, 'Lihat spesifikasi & acceptance criteria'), bodyEl));
     }
     if (children.length) {
       const sub = el('div', { class: 'subfeatures' });
@@ -1618,6 +1774,7 @@
       render();
       const productCount = data.features.filter((f) => f.kind === 'feature' && !f.parentId).length;
       toast(`${productCount} fitur utama + fitur sistem berhasil dibuat.`, 'success');
+      refreshReadiness();
     } catch (e) {
       state.loading.features = false;
       render();
@@ -1825,11 +1982,211 @@
       state.loading.tasks = false;
       render();
       toast(`${data.tasks.length} task berhasil dibuat.`, 'success');
+      refreshReadiness();
     } catch (e) {
       state.loading.tasks = false;
       render();
       toast(e.message || 'Gagal generate task.', 'error');
     }
+  }
+
+  /* =====================================================================
+   * Step 8 — Handoff (Execution-Ready)
+   * ===================================================================== */
+
+  const HANDOFF_FILES = [
+    ['PRD.md', 'PRD final (15 bagian)'],
+    ['openapi.yaml', 'Kontrak API OpenAPI 3.1'],
+    ['schema.sql', 'DDL PostgreSQL'],
+    ['acceptance-tests.md', 'Skenario Gherkin per fitur'],
+    ['traceability.md', 'Matriks FR → fitur → task'],
+    ['tasks.json', 'Daftar task implementasi'],
+    ['AGENTS.md', 'Instruksi untuk AI coding agent'],
+    ['definition-of-done.md', 'Checklist Definition of Done'],
+    ['readiness-report.md', 'Laporan skor kesiapan'],
+  ];
+
+  function latestVersionOf(p) {
+    const docs = (p && p.documents) || [];
+    return docs.length ? docs[docs.length - 1].version : null;
+  }
+
+  function renderStepHandoff(p) {
+    const docs = p.documents || [];
+    const hasPrd = docs.length > 0;
+    const head = el('div', { class: 'step-head' },
+      el('span', { class: 'step-kicker' }, 'Langkah 8'),
+      el('h2', {}, 'Handoff ke AI coding'),
+      el('p', { class: 'muted' }, 'Bundle siap kirim ke AI coding agent: PRD 15 bagian, kontrak OpenAPI + DDL, acceptance tests Gherkin, traceability, task, AGENTS.md, dan Definition of Done. Ekspor hanya terbuka bila skor kesiapan ≥ 90 dan tidak ada blocker.')
+    );
+    if (!hasPrd) {
+      return el('section', { class: 'card step-card' }, head,
+        el('div', { class: 'empty-block' }, el('strong', {}, 'Buat PRD dulu'), el('p', {}, 'Handoff membutuhkan PRD yang sudah ada.'), el('button', { class: 'btn', type: 'button', onclick: () => goStep(4) }, 'Ke langkah PRD')));
+    }
+    const latest = docs[docs.length - 1];
+    const readiness = state.readiness && state.readiness.stage === 'full' ? state.readiness : null;
+    const ready = !!(readiness && readiness.ready);
+    const approval = p.approval || null;
+    const approvedLatest = !!(approval && Number(approval.version) === Number(latest.version));
+
+    const wrap = el('div', {});
+
+    // Readiness
+    if (readiness) {
+      wrap.append(readinessPanel());
+    } else {
+      wrap.append(el('div', { class: 'readiness-card' },
+        el('div', { class: 'readiness-head' }, el('div', { class: 'readiness-title' }, spinner(true), el('strong', {}, 'Menghitung kesiapan penuh (termasuk fitur & task)…')))
+      ));
+      if (!state._handoffRefreshPending) {
+        state._handoffRefreshPending = true;
+        setTimeout(() => { state._handoffRefreshPending = false; refreshReadiness(); }, 60);
+      }
+    }
+
+    // Approval box
+    wrap.append(el('div', { class: `handoff-box${approvedLatest ? ' ok' : ''}` },
+      el('div', { class: 'handoff-box-head' },
+        el('div', {},
+          el('h3', {}, 'Persetujuan PRD'),
+          el('p', { class: 'muted small', style: 'margin:0' }, approvedLatest
+            ? `PRD versi ${approval.version} disetujui pada ${formatDate(approval.approvedAt, true)}.`
+            : (approval ? `PRD berubah sejak versi ${approval.version} disetujui — setujui ulang versi terbaru (v${latest.version}).` : `Belum disetujui. Tinjau PRD & readiness, lalu setujui versi ${latest.version} sebelum handoff.`))
+        ),
+        approvedLatest
+          ? badge(`Disetujui v${approval.version}`, 'green')
+          : el('button', { class: 'btn', type: 'button', disabled: state.approvalBusy, onclick: () => approvePrd() }, svgIcon('check', 14), `Setujui PRD v${latest.version}`)
+      )
+    ));
+
+    // Contracts box
+    const contracts = p.contracts;
+    wrap.append(el('div', { class: 'handoff-box' },
+      el('div', { class: 'handoff-box-head' },
+        el('div', {},
+          el('h3', {}, 'Kontrak mesin (OpenAPI + SQL)'),
+          el('p', { class: 'muted small', style: 'margin:0' }, contracts
+            ? `Siap: openapi.yaml ${contracts.openapiYaml.length.toLocaleString('id-ID')} karakter · schema.sql ${contracts.schemaSql.length.toLocaleString('id-ID')} karakter · digenerate ${formatDate(contracts.generatedAt, true)}`
+            : 'Generate openapi.yaml + schema.sql dari PRD (bagian 6, 8, 9) untuk melengkapi bundle.')
+        ),
+        el('button', { class: 'btn', type: 'button', disabled: state.contractsBusy, onclick: () => generateContracts() },
+          state.contractsBusy ? spinner(true) : svgIcon('file', 14), state.contractsBusy ? 'Menggenerate kontrak…' : (contracts ? 'Generate ulang kontrak' : 'Generate kontrak mesin'))
+      )
+    ));
+
+    // Files box
+    const filesBox = el('div', { class: 'handoff-box' },
+      el('div', { class: 'handoff-box-head' },
+        el('div', {},
+          el('h3', {}, 'Bundle file'),
+          el('p', { class: 'muted small', style: 'margin:0' }, ready
+            ? 'Semua file siap diunduh. Kirim seluruh bundle ini ke AI coding agent bersama PRD.'
+            : `Belum bisa diunduh: skor ${readiness ? readiness.score : '-'}/100, ${readiness ? readiness.blockers.length : '-'} blocker. Selesaikan isu di panel Kesiapan PRD (atau buat ulang PRD dengan mode ketat) lalu kembali ke sini.`)
+        ),
+        el('div', { class: 'toolbar-group' },
+          el('button', { class: 'btn ghost sm', type: 'button', onclick: () => goStep(4) }, 'Ke langkah PRD'),
+          el('button', { class: 'btn primary sm', type: 'button', id: 'handoff-all-btn', disabled: !ready, onclick: () => downloadAllHandoff() }, svgIcon('download', 14), 'Unduh semua file')
+        )
+      )
+    );
+    const fileList = el('div', { class: 'handoff-files' });
+    for (const [name, desc] of HANDOFF_FILES) {
+      fileList.append(el('div', { class: 'handoff-file' },
+        el('div', { style: 'min-width:0' },
+          el('code', { class: 'handoff-filename' }, name),
+          el('span', { class: 'faint small' }, ` — ${desc}`)
+        ),
+        el('button', { class: 'btn ghost sm', type: 'button', disabled: !ready, onclick: () => downloadHandoffFile(name) }, svgIcon('download', 13), 'Unduh')
+      ));
+    }
+    filesBox.append(fileList);
+    wrap.append(filesBox);
+
+    return el('section', { class: 'card step-card' }, head, wrap);
+  }
+
+  async function approvePrd() {
+    const p = state.project;
+    if (!p || state.approvalBusy) return;
+    const version = latestVersionOf(p);
+    if (!version) { toast('Belum ada PRD untuk disetujui.', 'error'); return; }
+    state.approvalBusy = true;
+    render();
+    try {
+      const data = await api(`/api/projects/${p.id}/approve`, { method: 'POST', body: { version } });
+      state.project = data.project;
+      state.approvalBusy = false;
+      toast(`PRD versi ${version} disetujui.`, 'success');
+      render();
+    } catch (e) {
+      state.approvalBusy = false;
+      render();
+      toast(e.message || 'Gagal menyetujui PRD.', 'error');
+    }
+  }
+
+  async function generateContracts() {
+    const p = state.project;
+    if (!p || state.contractsBusy) return;
+    if (!configReady()) { toast('Atur LLM dulu di Pengaturan LLM.', 'error'); location.hash = '#/settings'; return; }
+    if (p.contracts) {
+      const ok = await confirmModal({ title: 'Generate ulang kontrak mesin?', text: 'openapi.yaml dan schema.sql yang ada akan diganti dengan hasil baru dari AI.', confirmLabel: 'Generate ulang' });
+      if (!ok) return;
+    }
+    state.contractsBusy = true;
+    render();
+    try {
+      const data = await api(`/api/projects/${p.id}/contracts`, { method: 'POST', body: {} });
+      state.project.contracts = data.contracts;
+      state.handoffFiles = null;
+      state.contractsBusy = false;
+      toast('Kontrak mesin (OpenAPI + SQL) berhasil dibuat.', 'success');
+      render();
+    } catch (e) {
+      state.contractsBusy = false;
+      render();
+      toast(e.message || 'Gagal generate kontrak mesin.', 'error');
+    }
+  }
+
+  async function loadHandoff() {
+    const p = state.project;
+    if (!p) return null;
+    const version = latestVersionOf(p);
+    if (state.handoffFiles && state.handoffFiles.projectId === p.id && state.handoffFiles.version === version) return state.handoffFiles.files;
+    try {
+      const data = await api(`/api/projects/${p.id}/handoff`);
+      state.handoffFiles = { projectId: p.id, version, files: data.files };
+      if (data.readiness) state.readiness = data.readiness;
+      return data.files;
+    } catch (e) {
+      if (e.status === 409) { toast(e.message || 'PRD belum siap diekspor.', 'error'); refreshReadiness(); return null; }
+      toast(e.message || 'Gagal mengambil bundle handoff.', 'error');
+      return null;
+    }
+  }
+
+  async function downloadHandoffFile(name) {
+    const files = await loadHandoff();
+    if (!files) return;
+    const file = files.find((f) => f.name === name);
+    if (!file) { toast('File tidak ditemukan di bundle.', 'error'); return; }
+    try {
+      await saveFile(file.name, file.content, file.kind === 'json' ? 'application/json' : 'text/plain');
+      toast(`${file.name} diunduh.`, 'success');
+    } catch (e) { toast(e.message || 'Gagal mengunduh file.', 'error'); }
+  }
+
+  async function downloadAllHandoff() {
+    const files = await loadHandoff();
+    if (!files) return;
+    try {
+      for (const file of files) {
+        await saveFile(file.name, file.content, file.kind === 'json' ? 'application/json' : 'text/plain');
+        await sleep(250);
+      }
+      toast(`${files.length} file bundle handoff diunduh.`, 'success');
+    } catch (e) { toast(e.message || 'Gagal mengunduh bundle.', 'error'); }
   }
 
   /* =====================================================================
@@ -1893,6 +2250,12 @@
     const tempInput = el('input', { class: 'input', id: 'set-temp', type: 'number', min: '0', max: '2', step: '0.1' });
     tempInput.value = String(s.temperature);
     tempInput.addEventListener('input', () => { s.temperature = tempInput.value; });
+    const tempPresets = el('div', { class: 'preset-row' },
+      ...[['Presisi (0.2)', 0.2], ['Seimbang (0.7)', 0.7], ['Kreatif (1.0)', 1.0]].map(([label, val]) => el('button', {
+        class: `chip preset-chip${Number(s.temperature) === val ? ' active' : ''}`, type: 'button',
+        onclick: () => { s.temperature = val; render(); },
+      }, label))
+    );
     const maxInput = el('input', { class: 'input', id: 'set-maxtok', type: 'number', min: '256', max: '262144', step: '256' });
     maxInput.value = String(s.maxTokens);
     maxInput.addEventListener('input', () => { s.maxTokens = maxInput.value; });
@@ -1935,7 +2298,7 @@
           modelsNotice
         ),
         el('div', { class: 'form-row' },
-          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Temperature'), tempInput, el('p', { class: 'field-hint' }, '0 = konsisten, 2 = paling kreatif (maksimum). Default 0.7.')),
+          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Temperature'), tempInput, tempPresets, el('p', { class: 'field-hint' }, '0 = konsisten, 2 = paling kreatif. Untuk PRD Execution-Ready disarankan 0.2–0.3 (presisi).')),
           el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Max token output'), maxInput, el('p', { class: 'field-hint' }, 'Maksimum 262144, sesuai batas model (mis. DeepSeek-V4.1-Flash: 128000). PRD panjang butuh ≥ 8192. Default 8192.'))
         ),
         testNotice,

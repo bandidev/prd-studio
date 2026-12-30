@@ -11,10 +11,13 @@ import {
   TECH_FIELDS, EXPERIENCE_OPTIONS, BUDGET_OPTIONS, DEFAULT_TECH_STACK,
 } from './lib/options.mjs';
 import {
-  titleMessages, questionsMessages, prdMessages, reviseMessages, featuresMessages, roadmapMessages, tasksMessages,
+  titleMessages, questionsMessages, prdMessages, reviseMessages, criticMessages, reviseIssuesMessages, contractsMessages,
+  featuresMessages, featuresCompactMessages, featuresRepairMessages, roadmapMessages, tasksMessages,
   SYSTEM_FEATURES, SYSTEM_TASKS,
 } from './lib/prompts.mjs';
-import { extractJson, normalizeQuestions, normalizeFeatures, normalizeRoadmap, normalizeTasks } from './lib/parse.mjs';
+import { extractJson, normalizeQuestions, normalizeFeatures, normalizeRoadmap, normalizeTasks, normalizeCritic, normalizeContracts } from './lib/parse.mjs';
+import { evaluateReadiness, allRequirementIds } from './lib/validate.mjs';
+import { buildHandoffFiles } from './lib/handoff.mjs';
 
 const PORT = Number(process.env.PORT || 4310);
 const HOST = '127.0.0.1';
@@ -106,7 +109,7 @@ function fallbackTitle(idea) {
 
 /* ---------------- Streaming PRD (SSE) ---------------- */
 
-async function streamPrd(res, project, { kind, instruction }) {
+async function streamPrd(res, project, { kind, instruction, strict = false }) {
   const config = loadConfig();
   const ac = new AbortController();
   let closed = false;
@@ -125,30 +128,78 @@ async function streamPrd(res, project, { kind, instruction }) {
   const send = (event, data) => {
     if (!closed && !res.writableEnded) res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   };
-  send('start', { kind });
+  const deltaFor = (phase) => (text) => send('delta', { phase, text });
+  send('start', { kind, strict });
   try {
     const current = latestDocument(project);
-    if (kind === 'revise' && !current) throw httpError(400, 'Belum ada PRD untuk direvisi.');
-    const prompts = kind === 'revise'
-      ? reviseMessages(project, current.content, instruction)
-      : prdMessages(project);
-    const text = await streamChat(config, {
-      system: prompts.system,
-      messages: prompts.messages,
-      onDelta: (delta) => send('delta', { text: delta }),
-      signal: ac.signal,
-    });
-    const clean = String(text || '').trim();
-    if (!clean) throw new Error('LLM mengembalikan PRD kosong.');
-    const doc = addDocument(project, clean, 'PRD');
-    project.step = Math.max(Number(project.step) || 1, 4);
     if (kind === 'revise') {
+      if (!current) throw httpError(400, 'Belum ada PRD untuk direvisi.');
+      send('phase', { phase: 'revise', label: 'AI sedang merevisi PRD…' });
+      const prompts = reviseMessages(project, current.content, instruction);
+      const text = await streamChat(config, { system: prompts.system, messages: prompts.messages, onDelta: deltaFor('revise'), signal: ac.signal });
+      const clean = String(text || '').trim();
+      if (!clean) throw new Error('LLM mengembalikan PRD kosong.');
+      const doc = addDocument(project, clean, 'PRD', `Revisi: ${instruction.slice(0, 80)}`);
+      project.step = Math.max(Number(project.step) || 1, 4);
       if (!Array.isArray(project.chat)) project.chat = [];
       project.chat.push({ role: 'user', content: instruction, createdAt: new Date().toISOString() });
       project.chat.push({ role: 'assistant', content: `PRD direvisi → versi ${doc.version}`, version: doc.version, createdAt: new Date().toISOString() });
+      saveProject(project);
+      send('done', { document: doc, version: doc.version });
+      return;
+    }
+
+    /* ---------- Generate PRD (opsional mode ketat: draft → critic → revisi) ---------- */
+    send('phase', { phase: 'draft', label: strict ? 'Menulis draft PRD (15 bagian)…' : 'Menulis PRD (15 bagian)…' });
+    const prompts = prdMessages(project);
+    const draft = (await streamChat(config, { system: prompts.system, messages: prompts.messages, onDelta: deltaFor('draft'), signal: ac.signal })).trim();
+    if (!draft) throw new Error('LLM mengembalikan PRD kosong.');
+
+    let finalText = draft;
+    let note = 'Generate PRD';
+    let critic = null;
+
+    if (strict) {
+      send('phase', { phase: 'critic', label: 'Reviewer menilai draft dengan rubrik kesiapan…' });
+      const draftEval = evaluateReadiness({ ...project, documents: [{ version: 999, content: draft }] }, { stage: 'prd' });
+      let criticResult = null;
+      try {
+        const raw = await complete(config, criticMessages(project, draft));
+        criticResult = normalizeCritic(extractJson(raw));
+      } catch { criticResult = null; }
+      critic = criticResult || { score: null, verdict: 'perlu_perbaikan', summary: 'Reviewer tidak mengembalikan JSON valid; revisi memakai catatan validator.', issues: [] };
+      send('critic', critic);
+      const validatorIssues = [...draftEval.blockers, ...draftEval.warnings].slice(0, 12);
+      const hasIssues = (critic.issues && critic.issues.length > 0) || validatorIssues.length > 0;
+      if (hasIssues) {
+        send('phase', { phase: 'revise', label: 'Memperbaiki berdasarkan catatan reviewer…' });
+        try {
+          const rp = reviseIssuesMessages(project, draft, critic.issues || [], validatorIssues);
+          const revised = (await streamChat(config, { system: rp.system, messages: rp.messages, onDelta: deltaFor('revise'), signal: ac.signal })).trim();
+          if (revised) {
+            const revEval = evaluateReadiness({ ...project, documents: [{ version: 999, content: revised }] }, { stage: 'prd' });
+            // Pilih revisi bila ia tetap siap (mengatasi isu reviewer); jika tidak, pakai yang skornya lebih tinggi.
+            const pickRevised = revEval.ready || (!draftEval.ready && revEval.score > draftEval.score);
+            if (pickRevised) { finalText = revised; note = 'Generate PRD (mode ketat)'; }
+          }
+        } catch { /* pakai draft */ }
+      }
+      if (note === 'Generate PRD' && !hasIssues) note = 'Generate PRD (mode ketat)';
+    }
+
+    const doc = addDocument(project, finalText, 'PRD', note);
+    project.step = Math.max(Number(project.step) || 1, 4);
+    if (critic) {
+      if (!Array.isArray(project.chat)) project.chat = [];
+      project.chat.push({
+        role: 'assistant',
+        content: `Reviewer: skor ${critic.score ?? '-'} · ${(critic.issues || []).length} isu${note.includes('ketat') ? ' · PRD diperbaiki otomatis' : ' · draft dipakai'}`,
+        version: doc.version,
+        createdAt: new Date().toISOString(),
+      });
     }
     saveProject(project);
-    send('done', { document: doc, version: doc.version });
+    send('done', { document: doc, version: doc.version, critic });
   } catch (err) {
     send('error', { message: (err && err.message) || 'Gagal membuat PRD.' });
   } finally {
@@ -230,7 +281,7 @@ async function handleDocuments(project, req, res) {
   const body = await readJson(req);
   const content = String(body.content || '').trim();
   if (content.length < 20) throw httpError(400, 'Isi PRD terlalu pendek (minimal 20 karakter).');
-  const doc = addDocument(project, content, 'PRD');
+  const doc = addDocument(project, content, 'PRD', String(body.note || 'Edit manual').slice(0, 100));
   project.step = Math.max(Number(project.step) || 1, 4);
   saveProject(project);
   sendJson(res, 200, { document: doc, version: doc.version, documents: project.documents, project });
@@ -248,8 +299,34 @@ async function handleFeatures(project, res) {
   const prd = latestDocument(project);
   if (!prd) throw httpError(400, 'Buat PRD dulu sebelum generate fitur.');
   const config = loadConfig();
-  const raw = await complete(config, featuresMessages(project, prd.content));
-  const product = normalizeFeatures(extractJson(raw));
+  let product = null;
+  let lastErr = null;
+  // Coba prompt normal; bila output JSON tidak valid/terlalu panjang, ulangi sekali dengan prompt ringkas.
+  for (const promptFn of [featuresMessages, featuresCompactMessages]) {
+    try {
+      const raw = await complete(config, promptFn(project, prd.content));
+      product = normalizeFeatures(extractJson(raw));
+      break;
+    } catch (e) {
+      lastErr = e;
+    }
+  }
+  if (!product) throw new Error(`Gagal generate fitur: ${(lastErr && lastErr.message) || 'JSON tidak valid'}. Coba lagi atau gunakan model lain.`);
+
+  // Perbaikan otomatis sekali bila ada FR di PRD yang belum tercakup requirementIds fitur.
+  try {
+    const frAll = allRequirementIds(prd.content, 'FR');
+    const covered = new Set(product.flatMap((f) => f.requirementIds || []));
+    const orphan = frAll.filter((id) => !covered.has(id));
+    if (orphan.length) {
+      const raw2 = await complete(config, featuresRepairMessages(project, prd.content, orphan));
+      const repaired = normalizeFeatures(extractJson(raw2));
+      const covered2 = new Set(repaired.flatMap((f) => f.requirementIds || []));
+      const orphan2 = frAll.filter((id) => !covered2.has(id));
+      if (orphan2.length < orphan.length) product = repaired;
+    }
+  } catch { /* pakai hasil pertama */ }
+
   let position = 0;
   const systemFeatures = SYSTEM_FEATURES.map((f) => ({
     id: newId(), parentId: null, name: f.name, summary: f.summary, spec: f.spec, phase: f.phase, kind: f.kind, status: 'planned', position: position++,
@@ -260,6 +337,17 @@ async function handleFeatures(project, res) {
   project.step = Math.max(Number(project.step) || 1, 5);
   saveProject(project);
   sendJson(res, 200, { features: project.features });
+}
+
+async function handleContracts(project, res) {
+  const prd = latestDocument(project);
+  if (!prd) throw httpError(400, 'Buat PRD dulu sebelum generate kontrak mesin.');
+  const config = loadConfig();
+  const raw = await complete(config, contractsMessages(project, prd.content));
+  const contracts = normalizeContracts(extractJson(raw));
+  project.contracts = { ...contracts, generatedAt: new Date().toISOString(), model: config.model || '', prdVersion: prd.version };
+  saveProject(project);
+  sendJson(res, 200, { contracts: project.contracts });
 }
 
 async function handleRoadmap(project, res) {
@@ -310,6 +398,7 @@ function handlePatch(project, body) {
     }
     project.techStack = next;
   }
+  if (typeof body.strictMode === 'boolean') project.strictMode = body.strictMode;
   if (typeof body.experience === 'string') project.experience = body.experience;
   if (typeof body.budget === 'string') project.budget = body.budget;
   if (Array.isArray(body.extras)) project.extras = body.extras.map((x) => String(x)).filter(Boolean).slice(0, 20);
@@ -406,16 +495,46 @@ async function route(req, res) {
     return sendJson(res, 405, { error: 'Method not allowed.' });
   }
 
+  if (action === 'readiness') {
+    if (method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed.' });
+    const stage = url.searchParams.get('stage') === 'prd' ? 'prd' : 'full';
+    return sendJson(res, 200, { readiness: evaluateReadiness(project, { stage }) });
+  }
+  if (action === 'handoff') {
+    if (method !== 'GET') return sendJson(res, 405, { error: 'Method not allowed.' });
+    const readiness = evaluateReadiness(project, { stage: 'full' });
+    if (!readiness.ready && url.searchParams.get('force') !== '1') {
+      return sendJson(res, 409, { error: `PRD belum siap diekspor (skor ${readiness.score}/100, ${readiness.blockers.length} blocker). Selesaikan isu dulu.`, readiness });
+    }
+    const files = buildHandoffFiles(project, readiness);
+    return sendJson(res, 200, { files, readiness, approval: project.approval || null });
+  }
+
   if (method !== 'POST') return sendJson(res, 405, { error: 'Method not allowed.' });
 
   if (action === 'title') return handleTitle(project, res);
   if (action === 'questions') return handleQuestions(project, res);
-  if (action === 'prd') return streamPrd(res, project, { kind: 'generate' });
+  if (action === 'prd') {
+    const body = await readJson(req);
+    const strict = body.strict !== undefined ? !!body.strict : project.strictMode !== false;
+    return streamPrd(res, project, { kind: 'generate', strict });
+  }
   if (action === 'revise') return handleRevise(project, req, res);
   if (action === 'documents') return handleDocuments(project, req, res);
   if (action === 'features') return handleFeatures(project, res);
   if (action === 'roadmap') return handleRoadmap(project, res);
   if (action === 'tasks') return handleTasks(project, res);
+  if (action === 'contracts') return handleContracts(project, res);
+  if (action === 'approve') {
+    const body = await readJson(req);
+    const version = Number.parseInt(body.version, 10);
+    const docs = Array.isArray(project.documents) ? project.documents : [];
+    const doc = docs.find((d) => Number(d.version) === version) || docs[docs.length - 1];
+    if (!doc) return sendJson(res, 400, { error: 'Belum ada PRD untuk disetujui.' });
+    project.approval = { version: doc.version, approvedAt: new Date().toISOString() };
+    saveProject(project);
+    return sendJson(res, 200, { approval: project.approval, project });
+  }
 
   return sendJson(res, 404, { error: 'Aksi tidak ditemukan.' });
 }
