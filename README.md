@@ -206,6 +206,22 @@ Ide uji: *"Aplikasi presensi QR untuk sekolah menengah: guru membuka sesi presen
 
 **Catatan jujur:** model nyata masih melebihi target ringkas ≤ 30.000 karakter (40.686) sehingga bundle 127,7 rb juga di atas target ±50–100 rb; prompt sudah meminta batas keras dan validator memberi peringatan, tetapi bukan blocker. Validasi SQL tetap **statis** (tidak ada PostgreSQL/psql/Docker di environment uji). Untuk hasil paling ringkas, turunkan target volume di prompt atau pakai model yang lebih patuh instruksi panjang.
 
+### Hasil uji 1 prompt nyata ke coding agent (OpenCode CLI, model yang sama, 31 Des 2026)
+
+Bundle handoff dari uji 9router di atas disalin ke folder kerja terpisah (`test/tmp/oc-build`, git init baseline), lalu dijalankan **1 prompt awal**: *"Bangun aplikasi Presensi QR Sekolah sesuai PRD.md dan AGENTS.md di folder ini sampai selesai dan siap dijalankan."*
+
+| Aspek | Hasil |
+|---|---|
+| Prompt & intervensi | 1 prompt awal; sesi pertama terpotong batas waktu tool 30 menit saat backend selesai dan frontend belum ada; dilanjutkan 2 prompt "Lanjutkan…" ke sesi OpenCode yang sama (`--session`). Total ±90 menit. Evaluator **tidak mengubah kode aplikasi** — hanya membaca log dan menjalankan verifikasi. |
+| Kode yang dihasilkan | 63 file sumber TS/TSX · 7.631 baris · **14 halaman UI** (login, dashboard, `/sesi/baru`, `/sesi/[id]`, `/scan`, `/riwayat`, `/rekap`, `/rekap/classes/[id]`, `/rekap/students/[id]`, `/admin/{akun,kelas,jadwal,impor}`) · 5 komponen · 5 lib klien |
+| Backend | 38 route handler · **18/18 path OpenAPI kontrak terimplementasi** + 20 endpoint tambahan (CRUD admin, auth me/refresh/logout/change-password, export job, `/metrics`, dll.) |
+| Database | 7/7 tabel kontrak terimplementasi; skema aktual menambah `audit_logs`, `refresh_tokens`, `import_logs`, `export_jobs`, partisi `attendance_records`. Karena environment tidak punya PostgreSQL, agent memakai PostgreSQL embedded (PGlite WASM) untuk dev/test; `DATABASE_URL` tetap mendukung PostgreSQL nyata. |
+| Verifikasi nyata | `tsc --noEmit` 0 error · `eslint --max-warnings 0` lolos · `next build` sukses · **unit 10/10 · API 14/14 · E2E Playwright 9/9** (lewat `npm run test:e2e`, 118 dtk termasuk build) |
+| Checklist FR | 14/14 FR punya implementasi di kode; 11/14 diuji otomatis eksplisit (FR-001…008, 010, 013, 014); FR-009 (rekap otomatis) & FR-012 (impor Excel) terimplementasi dan berhalaman tetapi belum ada test scaffold eksplisit; FR-011 pasca-MVP belum diuji |
+| Angka "langsung jadi" | **±93% FR terimplementasi · ±79% FR tercakup test otomatis · 100% kontrak OpenAPI terimplementasi · 33/33 test scaffold lulus**. Belum "tanpa intervensi": butuh 2 kali lanjut karena batas 30 menit per panggilan tool; scaffold E2E bawaan PRD juga perlu disesuaikan agent sendiri (2 baris `selectOption` label di `auth-and-session.spec.ts`, `scripts/e2e-prepare.mjs`, `vitest.config.ts`/`vitest.api.config.ts`, `playwright.config.ts`). |
+
+**Catatan jujur:** angka di atas adalah satu kali uji dengan satu model (bukan jaminan semua ide); PostgreSQL nyata tidak diverifikasi di sini (hanya embedded/PGlite), dan hasil "1 prompt tanpa revisi" belum tercapai penuh karena kendala timeout tool + perbaikan test E2E oleh agent sendiri di sesi lanjutan.
+
 ## 10. Tips & troubleshooting
 
 - **PRD terlalu panjang / lama** → prompt sudah membatasi target 20.000–28.000 karakter dan batas keras ≤ 30.000; `max token output` harus ≥ 32768 agar revisi tidak terpotong. Pastikan model tidak terpotong di tengah output.
