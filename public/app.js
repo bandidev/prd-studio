@@ -1893,7 +1893,7 @@
     const tempInput = el('input', { class: 'input', id: 'set-temp', type: 'number', min: '0', max: '2', step: '0.1' });
     tempInput.value = String(s.temperature);
     tempInput.addEventListener('input', () => { s.temperature = tempInput.value; });
-    const maxInput = el('input', { class: 'input', id: 'set-maxtok', type: 'number', min: '256', max: '32768', step: '256' });
+    const maxInput = el('input', { class: 'input', id: 'set-maxtok', type: 'number', min: '256', max: '262144', step: '256' });
     maxInput.value = String(s.maxTokens);
     maxInput.addEventListener('input', () => { s.maxTokens = maxInput.value; });
 
@@ -1935,8 +1935,8 @@
           modelsNotice
         ),
         el('div', { class: 'form-row' },
-          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Temperature'), tempInput, el('p', { class: 'field-hint' }, '0 = konsisten, 1 = kreatif. Default 0.7.')),
-          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Max token output'), maxInput, el('p', { class: 'field-hint' }, 'PRD panjang butuh ≥ 8192. Default 8192.'))
+          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Temperature'), tempInput, el('p', { class: 'field-hint' }, '0 = konsisten, 2 = paling kreatif (maksimum). Default 0.7.')),
+          el('label', { class: 'field' }, el('span', { class: 'field-label' }, 'Max token output'), maxInput, el('p', { class: 'field-hint' }, 'Maksimum 262144, sesuai batas model (mis. DeepSeek-V4.1-Flash: 128000). PRD panjang butuh ≥ 8192. Default 8192.'))
         ),
         testNotice,
         el('div', { class: 'actions-row' }, testBtn, saveBtn)

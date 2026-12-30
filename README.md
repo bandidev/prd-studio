@@ -74,7 +74,7 @@ Yang **disamakan** (dari observasi 23 PRD publik, respons `/api/plan/questions`,
 Yang **tidak bisa dijamin identik kata-per-kata**: system prompt internal server BikinPakeAI tidak terlihat, jadi prompt di `lib/prompts.mjs` direkonstruksi dari pola input/output di atas. Hasil akhir sangat bergantung pada model yang kamu pilih di 9router:
 
 - Gunakan model kelas kuat (GPT-5/4.1-class, Claude Sonnet/Opus, Gemini Pro/Flash terbaru, DeepSeek V3/R1) untuk hasil paling mirip dan panjang (8–16 ribu karakter).
-- `Temperature 0.7`, `Max token output ≥ 8192` (default).
+- `Temperature 0.7`, `Max token output ≥ 8192` (default). Batas maksimum di Pengaturan LLM: **Temperature 2** dan **Max token output 262144** — sesuaikan dengan batas model di 9router (mis. `river/deepseek-ai/DeepSeek-V4.1-Flash`: max output 128000).
 - Jika model mengembalikan JSON tidak valid untuk pertanyaan/fitur/roadmap/task, aplikasi menampilkan pesan error dan bisa diulang (coba model lain atau generate ulang).
 
 ## 5. Data & privasi

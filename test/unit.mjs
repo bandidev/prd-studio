@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { extractJson, normalizeQuestions, normalizeFeatures, normalizeRoadmap, normalizeTasks } from '../lib/parse.mjs';
 import { SYSTEM_FEATURES, SYSTEM_TASKS, prdMessages, questionsMessages, featuresMessages, roadmapMessages, tasksMessages, reviseMessages, titleMessages } from '../lib/prompts.mjs';
 import { TECH_FIELDS, DEFAULT_TECH_STACK } from '../lib/options.mjs';
+import { normalizeConfig } from '../lib/llm.mjs';
 
 let pass = 0;
 let fail = 0;
@@ -115,6 +116,17 @@ t('roadmapMessages & tasksMessages memuat daftar fitur', () => { const fs = [{ n
 t('SYSTEM_FEATURES: 3 fitur (prototype, implementation, testing)', () => { assert.deepEqual(SYSTEM_FEATURES.map((f) => f.kind), ['prototype', 'implementation', 'testing']); assert.ok(SYSTEM_FEATURES.every((f) => f.spec.length > 50)); });
 t('SYSTEM_TASKS: 6 task standar', () => { assert.equal(SYSTEM_TASKS.length, 6); assert.deepEqual(SYSTEM_TASKS.map((t) => t.feature), ['Implementasi', 'Prototipe', 'Testing', 'Implementasi', 'Implementasi', 'Implementasi']); });
 t('options: 4 tech field dengan opsi ai-pilih', () => { assert.equal(TECH_FIELDS.length, 4); for (const f of TECH_FIELDS) { assert.equal(f.options[0].value, 'ai-pilih'); assert.ok(f.options.length > 10); } assert.equal(DEFAULT_TECH_STACK.backend, 'ai-pilih'); });
+t('normalizeConfig: temperature 0..2, maxTokens 256..262144', () => {
+  const hi = normalizeConfig({ provider: 'openai', temperature: 9, maxTokens: 999999 });
+  assert.equal(hi.temperature, 2);
+  assert.equal(hi.maxTokens, 262144);
+  const lo = normalizeConfig({ provider: 'openai', temperature: -5, maxTokens: 1 });
+  assert.equal(lo.temperature, 0);
+  assert.equal(lo.maxTokens, 256);
+  const max = normalizeConfig({ provider: 'openai', temperature: 2, maxTokens: 128000 });
+  assert.equal(max.temperature, 2);
+  assert.equal(max.maxTokens, 128000);
+});
 
 console.log(`\nUNIT SUMMARY: ${pass}/${pass + fail} checks passed`);
 process.exit(fail ? 1 : 0);
